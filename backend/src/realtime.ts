@@ -13,13 +13,13 @@
 import type { Server as HttpServer } from 'node:http';
 import jwt from 'jsonwebtoken';
 import { Server } from 'socket.io';
-import { config } from './config.js';
+import { config, corsOrigin } from './config.js';
 import { pool } from './db/pool.js';
 
 let io: Server | null = null;
 
 export function attachRealtime(server: HttpServer) {
-  io = new Server(server, { path: '/api/socket.io', cors: { origin: config.appOrigin.split(',') } });
+  io = new Server(server, { path: '/api/socket.io', cors: { origin: corsOrigin } });
   io.on('connection', async (socket) => {
     const { token, customerToken } = socket.handshake.auth as { token?: string; customerToken?: string };
     try {

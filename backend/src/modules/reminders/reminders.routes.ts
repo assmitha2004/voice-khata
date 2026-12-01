@@ -10,7 +10,7 @@
  */
 import { Router } from 'express';
 import { z } from 'zod';
-import { config } from '../../config.js';
+import { appBaseFor } from '../../config.js';
 import { pool } from '../../db/pool.js';
 import { notFound, parse } from '../../lib/http.js';
 import { formatRupees } from '../../lib/money.js';
@@ -49,7 +49,7 @@ remindersRouter.get('/', async (req, res) => {
   res.json({
     afterDays: shop.reminder_after_days,
     due: rows.map((c) => {
-      const link = `${config.appOrigin.split(',')[0]}/c/${c.public_token}`;
+      const link = `${appBaseFor(req.headers.origin)}/c/${c.public_token}`;
       const text = reminderText(shop.language, shop.name, c.name, c.balance_paise, link);
       return {
         customerId: c.id, name: c.name, note: c.note, phone: c.phone, balancePaise: c.balance_paise, days: c.days,

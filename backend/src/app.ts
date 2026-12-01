@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rateLimit } from 'express-rate-limit';
-import { config } from './config.js';
+import { corsOrigin } from './config.js';
 import { errorHandler } from './lib/http.js';
 import { assistantRouter } from './modules/assistant/assistant.routes.js';
 import { authRouter } from './modules/auth/auth.js';
@@ -32,7 +32,7 @@ export function createApp() {
       },
     },
   }));
-  app.use(cors({ origin: config.appOrigin.split(',') }));
+  app.use(cors({ origin: corsOrigin }));
   app.use(express.json({ limit: '100kb' }));
 
   const api = express.Router();

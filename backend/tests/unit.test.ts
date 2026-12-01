@@ -65,3 +65,15 @@ describe('phone and UPI', () => {
     expect(link).toBe('upi://pay?pa=murugan%40okaxis&pn=Murugan+Stores&am=250.50&cu=INR&tn=Khata+Ravi');
   });
 });
+
+describe('CORS origins', async () => {
+  const { isAllowedOrigin } = await import('../src/config.js');
+  it('allows the app on Vercel and the configured origin, not other sites', () => {
+    expect(isAllowedOrigin('https://voice-khata.vercel.app')).toBe(true);
+    expect(isAllowedOrigin('https://voice-khata-git-main-asmitha.vercel.app')).toBe(true);
+    expect(isAllowedOrigin('http://localhost:5173')).toBe(true);
+    expect(isAllowedOrigin('https://evil.example.com')).toBe(false);
+    expect(isAllowedOrigin('https://vercel.app.evil.com')).toBe(false);
+    expect(isAllowedOrigin(undefined)).toBe(true);
+  });
+});

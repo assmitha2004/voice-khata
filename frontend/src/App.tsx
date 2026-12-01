@@ -21,7 +21,7 @@ export default function App() {
         {/* The customer's link works without signing in. */}
         <Route path="/c/:token" element={<PublicKhataPage />} />
         <Route path="*" element={
-          loading ? <div className="center">Loading…</div>
+          loading ? <div className="center">Loading…<br /><span className="meta">The free server can take up to a minute to wake up.</span></div>
             : !shop ? <AuthPage />
             : (
               <Routes>
