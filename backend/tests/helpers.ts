@@ -18,7 +18,8 @@ export async function newShop(extra: Record<string, unknown> = {}) {
     shop: res.body.shop,
     phone,
     get: (url: string) => request(app).get(url).set(auth),
-    post: (url: string, body?: object) => request(app).post(url).set(auth).send(body ?? {}),
+    post: (url: string, body?: object) => { const r = request(app).post(url).set(auth); return body === undefined ? r : r.send(body); },
+    raw: (url: string, type: string, data: Buffer) => request(app).post(url).set(auth).set('Content-Type', type).send(data),
     patch: (url: string, body?: object) => request(app).patch(url).set(auth).send(body ?? {}),
   };
 }

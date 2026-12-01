@@ -26,8 +26,8 @@ export interface EntryRow {
   note: string | null;
   source: 'TYPED' | 'VOICE' | 'PHOTO';
   transcript: string | null;
-  voice_url: string | null;
-  photo_url: string | null;
+  voice_media_id: string | null;
+  photo_media_id: string | null;
   reverses_id: string | null;
   idempotency_key: string;
   occurred_at: Date;
@@ -45,6 +45,8 @@ export interface NewEntry {
   note?: string | null;
   source?: 'TYPED' | 'VOICE' | 'PHOTO';
   transcript?: string | null;
+  voiceMediaId?: string | null;
+  photoMediaId?: string | null;
   idempotencyKey: string;
   occurredAt?: Date;
 }
@@ -103,9 +105,9 @@ export async function recordEntry(n: NewEntry): Promise<WriteResult> {
   return withIdempotency(n.shopId, n.idempotencyKey, async (c) => {
     await lockCustomer(c, n.shopId, n.customerId);
     const { rows } = await c.query<EntryRow>(
-      `INSERT INTO entries (shop_id, customer_id, type, amount_paise, delta_paise, items, note, source, transcript, idempotency_key, occurred_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11, now())) RETURNING *`,
-      [n.shopId, n.customerId, n.type, n.amountPaise, delta, n.items ?? [], n.note ?? null, n.source ?? 'TYPED', n.transcript ?? null, n.idempotencyKey, n.occurredAt ?? null],
+      `INSERT INTO entries (shop_id, customer_id, type, amount_paise, delta_paise, items, note, source, transcript, voice_media_id, photo_media_id, idempotency_key, occurred_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13, now())) RETURNING *`,
+      [n.shopId, n.customerId, n.type, n.amountPaise, delta, n.items ?? [], n.note ?? null, n.source ?? 'TYPED', n.transcript ?? null, n.voiceMediaId ?? null, n.photoMediaId ?? null, n.idempotencyKey, n.occurredAt ?? null],
     );
     const balancePaise = await applyDelta(c, n.customerId, delta);
     return { entry: rows[0], balancePaise, replayed: false };

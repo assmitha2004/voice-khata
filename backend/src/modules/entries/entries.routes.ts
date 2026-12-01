@@ -4,6 +4,8 @@ import { pool } from '../../db/pool.js';
 import { badRequest, notFound, parse } from '../../lib/http.js';
 import { rupeesToPaise } from '../../lib/money.js';
 import { requireShop } from '../auth/auth.js';
+import { publish } from '../../realtime.js';
+import { ownsMedia } from '../media/media.js';
 import { recordEntry, reverseEntry, type EntryRow } from './ledger.js';
 
 export const entryJson = (e: EntryRow) => ({
@@ -16,8 +18,8 @@ export const entryJson = (e: EntryRow) => ({
   note: e.note,
   source: e.source,
   transcript: e.transcript,
-  voiceUrl: e.voice_url,
-  photoUrl: e.photo_url,
+  voiceMediaId: e.voice_media_id,
+  photoMediaId: e.photo_media_id,
   reversesId: e.reverses_id,
   occurredAt: e.occurred_at,
 });
@@ -36,6 +38,11 @@ const createBody = z.object({
   items: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
   note: z.string().trim().max(300).nullish(),
   occurredAt: z.coerce.date().optional(),
+  /** Set when the entry came from the voice assistant. */
+  source: z.enum(['TYPED', 'VOICE', 'PHOTO']).default('TYPED'),
+  transcript: z.string().trim().max(500).nullish(),
+  voiceMediaId: z.string().uuid().nullish(),
+  photoMediaId: z.string().uuid().nullish(),
   idempotencyKey: key,
 });
 const reverseBody = z.object({ reason: z.string().trim().max(300).nullish(), idempotencyKey: key });
@@ -46,7 +53,13 @@ entriesRouter.use(requireShop);
 entriesRouter.post('/', async (req, res) => {
   const b = parse(createBody, req.body);
   if (b.occurredAt && b.occurredAt.getTime() > Date.now() + 5 * 60_000) throw badRequest('Entry date cannot be in the future');
-  const r = await recordEntry({ shopId: req.shopId!, customerId: b.customerId, type: b.type, amountPaise: b.amount, items: b.items, note: b.note, occurredAt: b.occurredAt, idempotencyKey: b.idempotencyKey });
+  if (b.voiceMediaId && !(await ownsMedia(req.shopId!, b.voiceMediaId, 'VOICE'))) throw badRequest('Voice clip not found');
+  if (b.photoMediaId && !(await ownsMedia(req.shopId!, b.photoMediaId, 'PHOTO'))) throw badRequest('Photo not found');
+  const r = await recordEntry({
+    shopId: req.shopId!, customerId: b.customerId, type: b.type, amountPaise: b.amount, items: b.items, note: b.note, occurredAt: b.occurredAt,
+    source: b.source, transcript: b.transcript, voiceMediaId: b.voiceMediaId, photoMediaId: b.photoMediaId, idempotencyKey: b.idempotencyKey,
+  });
+  if (!r.replayed) publish(req.shopId!, { type: 'ledger', customerId: b.customerId });
   res.status(r.replayed ? 200 : 201).json({ entry: entryJson(r.entry), balancePaise: r.balancePaise, replayed: r.replayed });
 });
 
@@ -54,6 +67,7 @@ entriesRouter.post('/:id/reverse', async (req, res) => {
   const id = parse(z.string().uuid(), req.params.id);
   const b = parse(reverseBody, req.body);
   const r = await reverseEntry(req.shopId!, id, b.idempotencyKey, b.reason);
+  if (!r.replayed) publish(req.shopId!, { type: 'ledger', customerId: r.entry.customer_id });
   res.status(r.replayed ? 200 : 201).json({ entry: entryJson(r.entry), balancePaise: r.balancePaise, replayed: r.replayed });
 });
 

@@ -1,10 +1,16 @@
+import { createServer } from 'node:http';
 import { createApp } from './app.js';
 import { config } from './config.js';
 import { migrate } from './db/migrate.js';
+import { startJobs } from './jobs.js';
+import { attachRealtime } from './realtime.js';
 
 const applied = await migrate();
 if (applied.length) console.log(`Applied migrations: ${applied.join(', ')}`);
 
-createApp().listen(config.port, () => {
-  console.log(`Voice Khata API on http://localhost:${config.port}/api`);
+const server = createServer(createApp());
+attachRealtime(server);
+startJobs();
+server.listen(config.port, () => {
+  console.log(`Voice Khata on http://localhost:${config.port} (API at /api)`);
 });
