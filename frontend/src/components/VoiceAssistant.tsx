@@ -83,7 +83,10 @@ export function VoiceAssistant({ onClose, autoStart = true }: { onClose: () => v
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') setError('Microphone permission is needed to speak. You can type instead.');
       else if (e.error === 'no-speech') setError('I didn’t hear anything. Tap the mic and speak again.');
       else if (e.error === 'network' && serverStt) { setError(null); void startRecording(); return; }
-      else if (e.error !== 'aborted') setError('Couldn’t listen right now. You can type instead.');
+      else if (e.error === 'network') setError('This browser’s built-in speech-to-text isn’t available here (common in Chrome on Linux/PC). Use Chrome on your Android phone, or type below.');
+      else if (e.error === 'audio-capture') setError('No microphone found. Plug one in, or type below.');
+      else if (e.error === 'language-not-supported') setError('This browser can’t listen in that language. Try English, or type below.');
+      else if (e.error !== 'aborted') setError(`Couldn’t listen (${e.error}). You can type instead.`);
       setPhase('idle');
     };
     r.onend = () => {
