@@ -19,10 +19,12 @@ services:
           property: connectionString
       - key: JWT_SECRET
         generateValue: true
-      # Voice: add these in the Render dashboard (never commit keys).
-      - key: SARVAM_API_KEY
-        sync: false
+      # Voice/AI: add in the Render dashboard (never commit keys).
+      # GROQ_API_KEY (free plan) is all you need. SARVAM_API_KEY is optional,
+      # for the most accurate Tamil when the phone can't do speech-to-text itself.
       - key: GROQ_API_KEY
+        sync: false
+      - key: SARVAM_API_KEY
         sync: false
 
 databases:

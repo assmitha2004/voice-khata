@@ -39,6 +39,11 @@ describe('names', () => {
     expect(matchCustomer('Selvan', customers)).toMatchObject({ kind: 'suggest', options: [{ id: '4' }] });
     expect(matchCustomer('Murugesan', customers)).toEqual({ kind: 'none' });
   });
+  it('matches names heard in Tamil script', () => {
+    expect(matchCustomer('ரவி', customers)).toMatchObject({ kind: 'exact', customer: { id: '1' } });
+    expect(matchCustomer('செல்வம்', customers)).toMatchObject({ kind: 'exact', customer: { id: '4' } });
+    expect(matchCustomer('லக்ஷ்மி அக்கா', customers)).toMatchObject({ customer: { id: '2' } });
+  });
   it('asks which one when two customers share a name', () => {
     const two = [...customers, { id: '5', name: 'Ravi', note: 'milkman' }];
     const m = matchCustomer('Ravi', two);

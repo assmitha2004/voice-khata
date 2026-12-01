@@ -17,10 +17,11 @@ Most kirana shops, tea stalls and milk sellers in India still track credit in a 
 ## How the parts fit
 
 ```
-Shopkeeper speaks ─▶ /api/assistant/voice
+Shopkeeper speaks ─▶ phone's own speech recognition (free, ta-IN / en-IN) ─▶ /api/assistant/text
+              └─ (browser without it) record clip ─▶ /api/assistant/voice
                      ├─ clip saved as proof (media)
-                     ├─ speech-to-text: Sarvam Saaras ─(fails)─▶ Groq Whisper
-                     └─ understand: Groq LLM → JSON, checked with zod ─(fails)─▶ built-in rules
+                     └─ speech-to-text: Sarvam Saaras (optional) ─▶ Groq Whisper (free)
+Text ─▶ understand: Groq Llama → JSON, checked with zod ─(fails)─▶ built-in rules
                           ├─ entry  → draft → shopkeeper taps ✓ → POST /api/entries (ledger)
                           └─ question → one fixed SQL query → answer (EN + TA), spoken aloud
 Ledger write ─▶ Socket.IO "changed" ─▶ shop phones + that customer's open link refetch
@@ -51,11 +52,14 @@ Media is kept only while it is useful as proof. A background job, which takes a 
 
 ## Why these AI providers
 
+The whole app runs on **free** AI: one Groq key (free plan) is all it needs.
+
 | Step | Choice | Why |
 |---|---|---|
-| Speech → text | **Sarvam Saaras** (backup: Groq Whisper) | Built for Indian languages and code-mixed speech like Tanglish; Whisper is weaker there |
-| Text → JSON | **Groq** (Llama) | Free tier, fast, doesn't train on customer data; validated with zod plus one corrective retry |
-| Fallback | Built-in rules | The app keeps working with no keys, when a provider is down, or when free limits run out |
+| Speech → text | **The phone's built-in recognition** (Web Speech API, Tamil or English) | Free, no key, good Tamil; the server only ever receives text |
+| Speech → text, fallback | **Groq Whisper** (free); optional **Sarvam Saaras** | For browsers without built-in recognition. Sarvam is the most accurate for Tanglish, but is paid per use after free credits, so it's optional |
+| Text → JSON | **Groq** (Llama) | Free plan, fast, doesn't train on customer data; validated with zod plus one corrective retry; writes Tamil-script names in English letters |
+| Fallback | Built-in rules + Tamil-script name matching | The app keeps working with no keys, when a provider is down, or when free limits run out |
 
 ## Tech
 
@@ -67,7 +71,7 @@ Media is kept only while it is useful as proof. A background job, which takes a 
 
 ```bash
 createdb khata && createdb khata_test     # PostgreSQL 14+
-cd backend && cp .env.example .env         # add SARVAM_API_KEY / GROQ_API_KEY for voice (optional)
+cd backend && cp .env.example .env         # add GROQ_API_KEY (free) for AI reading (optional)
 npm install && npm run dev                 # API on :4000, applies SQL migrations
 npm test
 cd ../frontend && npm install && npm run dev   # app on :5173
@@ -78,7 +82,7 @@ Without AI keys, typing in the assistant still works using the built-in rules, a
 ## Deploy (Render, free)
 
 1. On render.com: **New → Blueprint →** pick this repo. `render.yaml` creates the web service and a Postgres database.
-2. In the service's **Environment**, add `SARVAM_API_KEY` and `GROQ_API_KEY`.
+2. In the service's **Environment**, add `GROQ_API_KEY` (free at console.groq.com/keys). `SARVAM_API_KEY` is optional.
 3. Open the URL Render gives you. The same service serves the app and the API.
 
 Note: Render's free Postgres expires after a period. For a long-lived demo, use a free Neon database and set `DATABASE_URL` to it.

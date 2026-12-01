@@ -94,7 +94,8 @@ Return exactly one of:
    - CREDIT = customer took goods on credit / "write it down" (e.g. "Ravi 250 rice oil", "Ravi anna ku 250", "கடன்").
    - PAYMENT = customer paid money (e.g. "Lakshmi paid 500", "Selvam 500 kuduthaan", "GPay pannaanga").
    - customer_name: the name as said, without amounts; keep words like "anna"/"akka" only if part of how they are called.
-   - items: goods mentioned for a CREDIT, short English or as said (e.g. ["rice","oil"]); [] if none or for PAYMENT.
+     If the name is in Tamil script, write it in English letters ("ரவி" -> "Ravi", "லட்சுமி" -> "Lakshmi").
+   - items: goods mentioned for a CREDIT, in short English ("அரிசி"/"arisi" -> "rice", "எண்ணெய்"/"ennai" -> "oil"); [] if none or for PAYMENT.
 2. A question: {"intent":"ask","question":Q,"customer_name":string|null,"days":number|null}
    Q is one of: "balance" (how much does X owe), "has_paid" (has X paid), "last_payment" (when did X last pay),
    "who_owes" (who hasn't paid / everyone with dues), "today_summary" (how much collected / given today),
