@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, newKey, rupees, type Customer, type Entry } from '../lib/api';
+import { api, ApiError, newKey, rememberCustomers, rememberedCustomers, rupees, type Customer, type Entry } from '../lib/api';
+import { compressImage, uploadRaw } from '../lib/media';
+import { enqueue } from '../lib/offline';
 
 type Kind = 'CREDIT' | 'PAYMENT';
 
@@ -17,11 +19,21 @@ export function EntrySheet({ customer: fixed, initialType = 'CREDIT', onClose }:
   const [itemText, setItemText] = useState('');
   const [items, setItems] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [photo, setPhoto] = useState<{ id: string; preview: string } | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
   // One key per sheet: double taps and network retries can't record it twice.
   const key = useRef(newKey());
   const amountRef = useRef<HTMLInputElement>(null);
 
-  const customers = useQuery({ queryKey: ['customers', 'all'], queryFn: () => api<{ customers: Customer[] }>('/customers?sort=name').then((r) => r.customers), enabled: !fixed });
+  const customers = useQuery({
+    queryKey: ['customers', 'all'],
+    queryFn: () => api<{ customers: Customer[] }>('/customers?sort=name').then((r) => rememberCustomers(r.customers)).catch((e) => {
+      // Offline: use the customers this phone already knows.
+      if (e instanceof ApiError && e.status === 0) return rememberedCustomers();
+      throw e;
+    }),
+    enabled: !fixed,
+  });
   const matches = useMemo(() => {
     const q = search.trim().toLowerCase();
     const all = customers.data ?? [];
@@ -43,12 +55,19 @@ export function EntrySheet({ customer: fixed, initialType = 'CREDIT', onClose }:
   });
 
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const pending = itemText.trim() ? [...items, itemText.trim()] : items;
-      return api<{ entry: Entry; balancePaise: number }>('/entries', {
-        method: 'POST',
-        body: { customerId: customer!.id, type, amount: amount.trim(), items: pending, idempotencyKey: key.current },
-      });
+      const body = { customerId: customer!.id, type, amount: amount.trim(), items: pending, occurredAt: new Date().toISOString(), idempotencyKey: key.current, photoMediaId: photo?.id ?? null, source: photo ? 'PHOTO' : 'TYPED' };
+      try {
+        return await api<{ entry: Entry; balancePaise: number }>('/entries', { method: 'POST', body });
+      } catch (e) {
+        // No network: keep it on the phone and send it when the network is back.
+        if (e instanceof ApiError && e.status === 0 && !photo) {
+          enqueue({ ...body, customerName: customer!.name, photoMediaId: undefined } as never);
+          return null;
+        }
+        throw e;
+      }
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['customers'] });
@@ -118,6 +137,26 @@ export function EntrySheet({ customer: fixed, initialType = 'CREDIT', onClose }:
                 )}
               </>
             )}
+            <div className="photo-row">
+              {photo ? (
+                <><img src={photo.preview} alt="Bill" className="thumb" /><button type="button" className="link-btn" onClick={() => setPhoto(null)}>Remove bill photo</button></>
+              ) : (
+                <label className="btn ghost" style={{ cursor: 'pointer' }}>
+                  {photoBusy ? 'Uploading…' : '📷 Add bill photo'}
+                  <input type="file" accept="image/*" capture="environment" hidden disabled={photoBusy} onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!f) return;
+                    setPhotoBusy(true); setError(null);
+                    try {
+                      const blob = await compressImage(f);
+                      const r = await uploadRaw<{ id: string }>('/media/photo', blob);
+                      setPhoto({ id: r.id, preview: URL.createObjectURL(blob) });
+                    } catch (err) { setError((err as Error).message); } finally { setPhotoBusy(false); }
+                  }} />
+                </label>
+              )}
+            </div>
             {error && <div className="error">{error}</div>}
             <button className={`btn lg block ${type === 'CREDIT' ? 'owe' : 'paid'}`} disabled={!amount || save.isPending}>
               {save.isPending ? 'Saving…' : type === 'CREDIT' ? `Save credit${amount ? ` ₹${amount}` : ''}` : `Save payment${amount ? ` ₹${amount}` : ''}`}

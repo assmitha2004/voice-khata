@@ -13,5 +13,6 @@ export const config = {
   databaseUrl: required('DATABASE_URL'),
   jwtSecret: required('JWT_SECRET', isProd ? undefined : 'dev-secret-change-me'),
   /** Where the frontend lives, for CORS and building customer links. */
-  appOrigin: process.env.APP_ORIGIN ?? 'http://localhost:5173',
+  // Render sets RENDER_EXTERNAL_URL to the service's public URL.
+  appOrigin: process.env.APP_ORIGIN ?? process.env.RENDER_EXTERNAL_URL ?? 'http://localhost:5173',
 };

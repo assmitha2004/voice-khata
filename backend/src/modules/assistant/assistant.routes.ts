@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { pool } from '../../db/pool.js';
 import { badRequest, HttpError, parse } from '../../lib/http.js';
 import { rupeesToPaise } from '../../lib/money.js';
-import { matchCustomer } from '../../lib/names.js';
+import { displayName, matchCustomer } from '../../lib/names.js';
 import { requireShop } from '../auth/auth.js';
 import { customerJson, type CustomerRow } from '../customers/customers.routes.js';
 import { MAX_MEDIA_BYTES, saveMedia } from '../media/media.js';
@@ -45,7 +45,7 @@ async function interpret(shopId: string, text: string) {
     return {
       ...base,
       kind: 'entry_draft' as const,
-      draft: { type: intent.entry_type, amountPaise, items: intent.items, customerName: said },
+      draft: { type: intent.entry_type, amountPaise, items: intent.items, customerName: displayName(said) },
       match,
     };
   }

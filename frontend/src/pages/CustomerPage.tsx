@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, daysSince, newKey, rupees, when, type Customer, type Entry } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { EntrySheet } from '../components/EntrySheet';
+import { Proof } from '../components/Proof';
 
 export default function CustomerPage() {
   const { id } = useParams<{ id: string }>();
@@ -67,7 +68,8 @@ export default function CustomerPage() {
                       {e.type === 'CREDIT' ? 'Credit' : e.type === 'PAYMENT' ? 'Payment' : 'Cancelled an entry'}
                       {e.items.length ? <span className="meta" style={{ fontWeight: 400 }}> · {e.items.join(', ')}</span> : null}
                     </div>
-                    <div className="meta">{when(e.occurredAt)}{e.note && e.type === 'REVERSAL' ? ` · ${e.note}` : ''}</div>
+                    <div className="meta">{when(e.occurredAt)}{e.source === 'VOICE' ? ' · 🎙 voice' : ''}{e.note ? ` · ${e.note}` : ''}</div>
+                    <Proof voiceId={e.voiceMediaId} photoId={e.photoMediaId} transcript={e.transcript} />
                     {e.type !== 'REVERSAL' && !cancelled && (
                       <button className="link-btn" disabled={cancel.isPending}
                         onClick={() => { if (confirm(`Cancel this ${e.type === 'CREDIT' ? 'credit' : 'payment'} of ${rupees(e.amountPaise)}? It stays in history as cancelled.`)) cancel.mutate(e.id); }}>

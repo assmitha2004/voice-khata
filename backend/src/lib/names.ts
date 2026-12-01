@@ -21,6 +21,12 @@ export function coreName(name: string): string {
   return (core.length ? core : words).join(' ');
 }
 
+/** "ravi anna" -> "Ravi" : how to save a new customer heard by voice. */
+export function displayName(said: string): string {
+  const core = coreName(said) || nameKey(said);
+  return core.split(' ').map((w) => (w ? w[0].toUpperCase() + w.slice(1) : w)).join(' ');
+}
+
 export function editDistance(a: string, b: string): number {
   if (a === b) return 0;
   const dp = Array.from({ length: b.length + 1 }, (_, j) => j);

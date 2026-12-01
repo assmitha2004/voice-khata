@@ -4,6 +4,7 @@ import { defineConfig } from 'vite';
 export default defineConfig({
   plugins: [react()],
   server: {
-    proxy: { '/api': process.env.API_URL ?? 'http://localhost:4000' },
+    // API and live updates (Socket.IO websockets) go to the backend in development.
+    proxy: { '/api': { target: process.env.API_URL ?? 'http://localhost:4000', ws: true } },
   },
 });

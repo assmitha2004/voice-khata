@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api, daysSince, rupees, type Customer, type Summary } from '../lib/api';
+import { api, daysSince, rememberCustomers, rupees, type Customer, type Summary } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { EntrySheet } from '../components/EntrySheet';
+import { VoiceAssistant } from '../components/VoiceAssistant';
+import { ClaimsBanner } from '../components/Claims';
+import { useOutbox } from '../lib/offline';
 
 type Filter = 'owing' | 'all' | 'recent';
 
@@ -12,12 +15,15 @@ export default function Home() {
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState<Filter>('owing');
   const [adding, setAdding] = useState(false);
+  const [talking, setTalking] = useState(false);
+  const outbox = useOutbox();
+  const reminders = useQuery({ queryKey: ['reminders'], queryFn: () => api<{ due: unknown[] }>('/reminders') });
 
   const summary = useQuery({ queryKey: ['summary'], queryFn: () => api<Summary>('/summary') });
   const params = new URLSearchParams({ sort: filter === 'recent' ? 'recent' : filter === 'all' ? 'name' : 'balance' });
   if (filter === 'owing') params.set('owing', 'true');
   if (q.trim()) params.set('q', q.trim());
-  const customers = useQuery({ queryKey: ['customers', filter, q.trim()], queryFn: () => api<{ customers: Customer[] }>(`/customers?${params}`).then((r) => r.customers) });
+  const customers = useQuery({ queryKey: ['customers', filter, q.trim()], queryFn: () => api<{ customers: Customer[] }>(`/customers?${params}`).then((r) => rememberCustomers(r.customers)) });
 
   const s = summary.data;
   return (
@@ -35,6 +41,15 @@ export default function Home() {
           <div className="pill"><b className="num">{s ? rupees(s.collectedPaise) : '—'}</b><span>Collected today</span></div>
         </div>
       </section>
+
+      {outbox.length > 0 && (
+        <div className="banner warn" role="status">📶 {outbox.length} entr{outbox.length === 1 ? 'y' : 'ies'} saved on this phone, will send when the internet is back.</div>
+      )}
+      <ClaimsBanner />
+      <div className="quick-links">
+        <Link className="btn ghost" to="/reminders">⏰ Reminders{reminders.data?.due.length ? <span className="badge">{reminders.data.due.length}</span> : null}</Link>
+        <Link className="btn ghost" to="/settings">⚙︎ Shop settings</Link>
+      </div>
 
       <input className="search" type="search" placeholder="Search customer…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search customers" />
       <div className="tabs" role="group" aria-label="Filter customers">
@@ -77,8 +92,12 @@ export default function Home() {
           )}
       </div>
 
-      <button className="btn primary fab" onClick={() => setAdding(true)}>＋ New entry</button>
+      <div className="fab-row">
+        <button className="btn primary fab-mic" onClick={() => setTalking(true)} aria-label="Speak">🎙</button>
+        <button className="btn ghost" style={{ background: 'var(--card)', padding: '16px 22px' }} onClick={() => setAdding(true)}>＋ Type entry</button>
+      </div>
       {adding && <EntrySheet onClose={() => setAdding(false)} />}
+      {talking && <VoiceAssistant onClose={() => setTalking(false)} />}
     </div>
   );
 }
