@@ -1,0 +1,252 @@
+VOICE KHATA - STUDY MATERIAL
+Learning roadmap: rebuild Voice Khata from an empty folder, stage by stage.
+In each stage: first LEARN what that stage needs, then BUILD that piece yourself.
+The stages follow the same order we actually built the project.
+
+======================================================================
+STAGE 1: SETUP AND BASICS
+======================================================================
+BUILD: An empty project that runs "node hello.js" and is saved on GitHub.
+
+LEARN FIRST:
+  - Using a computer: files, folders, the terminal (cd, ls, mkdir, cat)
+  - Installing Node.js; what npm and package.json are
+  - Git basics: init, add, commit, push; GitHub account and repo
+  - What .gitignore and .env are, and why secrets never go to GitHub
+
+BUILD STEPS:
+  1. Make a folder, run "npm init", write hello.js, run it.
+  2. git init and the first commit, then push to a new GitHub repo.
+
+DONE WHEN: Your code is on GitHub and you can run it.
+
+======================================================================
+STAGE 2: THE NOTEBOOK CORE (DATABASE + MONEY)
+======================================================================
+BUILD: A program that saves shops, customers and entries, and works out
+each balance. No screens yet.
+
+LEARN FIRST:
+  - JavaScript basics: variables, functions, objects, arrays, errors
+  - TypeScript basics: types, interface
+  - Databases: tables, rows, SQL (CREATE TABLE, INSERT, SELECT, SUM)
+  - SQLite in Node (node:sqlite)
+  - Money rules: store paise (whole numbers), never decimals like 2.50
+  - Notebook rules: never edit or delete an entry, use "undo" entries;
+    a unique key per save so nothing is saved twice
+  - Tests with node:test
+
+BUILD STEPS:
+  1. Tables: shops, customers (name + mobile, number unique), entries.
+  2. Functions: addCustomer, recordEntry, reverseEntry (undo), getBalance.
+  3. Tests: balance is right, undo works, a double save is ignored,
+     the same number is refused.
+
+DONE WHEN: "npm test" passes and the balances are always right.
+
+======================================================================
+STAGE 3: THE SERVER (API)
+======================================================================
+BUILD: A web server, so other devices can use the notebook.
+
+LEARN FIRST:
+  - How the web works: request/response, URL, GET/POST, JSON,
+    status codes (200, 400, 404, 409)
+  - Node's http server; routes
+  - Checking input with zod
+  - Login with a secret key (token), and storing only a scrambled copy (hash)
+  - Networking: IP address, port, localhost
+      Wi-Fi      = a private street
+      IP address = door number (the computer is 192.168.1.12)
+      Port       = counter inside the shop (3000, 3443)
+      localhost  = "this same device"
+
+BUILD STEPS:
+  1. POST /api/shops -> gives the shop a secret key.
+  2. POST /api/customers, POST /api/entries, GET /api/customers/:id
+  3. Test each with curl, then write API tests.
+
+DONE WHEN: You can add customers and entries with curl from the terminal.
+
+======================================================================
+STAGE 4: THE SHOPKEEPER APP (SCREENS)
+======================================================================
+BUILD: A phone-friendly app: customer list, customer page,
+add credit or payment.
+
+LEARN FIRST:
+  - HTML, CSS (layout, mobile-friendly design),
+    JavaScript in the browser (DOM, events)
+  - fetch to talk to the server; localStorage to remember things on the phone
+  - Two languages (Tamil/English text file)
+  - Home-screen app (manifest), and working offline
+    (saves that wait for the network)
+
+BUILD STEPS:
+  1. Home: customers and total due. Customer page: history and balance.
+  2. Manual add credit/payment, with a confirm card.
+  3. A Tamil | English switch.
+
+DONE WHEN: A shopkeeper could use it by typing, with no voice yet.
+
+======================================================================
+STAGE 5: VOICE -> TEXT (SPEECH-TO-TEXT)
+======================================================================
+BUILD: A mic button that turns speech into text.
+
+LEARN FIRST:
+  - The browser mic (getUserMedia) and recording audio
+  - Why phones need https for the mic: certificates
+      http  = open postcard
+      https = sealed envelope with an ID card (the certificate)
+  - Calling an outside service (Sarvam API) with a key from .env
+  - Handling silence and noise (Sarvam invents words from silence)
+
+BUILD STEPS:
+  1. Record -> send to the server -> server sends to Sarvam -> text comes back.
+  2. Fallback: the phone's built-in speech recognition.
+  3. Make a certificate so the phone mic works over Wi-Fi.
+
+DONE WHEN: You speak Tamil on the phone and see the text on screen.
+
+======================================================================
+STAGE 6: UNDERSTANDING THE SENTENCE (RULES + AI)
+======================================================================
+BUILD: Text -> a draft card: who, credit or payment, how much, item.
+
+LEARN FIRST:
+  - Text processing: regular expressions, Tamil and English words,
+    number words (irunootri aimbadhu = 250)
+  - Name matching across scripts (Ravi in Tamil script = Ravi)
+  - What a language model is; prompts; structured output
+    (the AI fills a fixed form)
+  - Running a free AI on your own computer (Ollama + Gemma),
+    or using Claude with a key
+  - THE KEY SAFETY IDEA: the AI only SUGGESTS; our code checks everything;
+    money is read by our own code
+
+BUILD STEPS:
+  1. Offline rules first: find the name, the amount and the item without AI.
+  2. Add AI: send the sentence plus the customer names, get the form back.
+  3. Checks: the amount must really be in the speech; two Ravis -> ask
+     "which one?" (by mobile number); the phone number is never money.
+
+DONE WHEN: "Ravi anna 98765 43210 ku 250 arisi" becomes the right card,
+with or without AI.
+
+======================================================================
+STAGE 7: THE SMART NOTEBOOK
+======================================================================
+BUILD: The features that make it feel clever.
+
+LEARN FIRST:
+  - SQL for reports: dates, totals per day/week/month (India time)
+  - Linking rows (a payment linked to the credit it pays)
+  - Text-to-speech in the browser (reading replies aloud)
+  - Letting the AI write wording while code puts in the numbers (placeholders)
+
+BUILD STEPS:
+  1. "Paid half for the rice", "paid 50 for milk",
+     and "full ah kuduthaar" (whole balance).
+  2. Questions: balance and why, last payment, last purchase,
+     this week/month, who owes most, today's collection.
+  3. Bill + send on WhatsApp; "said twice?" warning.
+  4. Replies read aloud; smart AI replies with checked numbers.
+
+DONE WHEN: You can run the shop for a day by voice only.
+
+======================================================================
+STAGE 8: SAFETY AND RUNNING IT EVERY DAY
+======================================================================
+BUILD: What makes it safe for real money.
+
+LEARN FIRST:
+  - Backups and restore (copying a database safely while it runs)
+  - CSV/Excel files
+  - Simple security: a PIN stored as a hash, limiting wrong tries
+  - Linux services (systemd): start at power-on, restart after a crash;
+    reading logs
+  - Database upgrades (migrations) without losing data
+
+BUILD STEPS:
+  1. Daily checked backup, keep 30 days, restore command.
+  2. Excel downloads; PIN lock.
+  3. Auto-start the app and the AI.
+
+DONE WHEN: A power cut, a crash or a lost phone doesn't lose any records.
+
+(Stages 1-8 are where the project is now.)
+
+======================================================================
+STAGE 9: WHAT'S NEXT ON OUR LIST
+======================================================================
+LEARN FIRST:
+  - Improving voice flows, UPI payment links, messaging/reminders,
+    user experience for shopkeepers
+
+BUILD:
+  1. Hands-free "sari / venda / adhu thappu" (save / cancel / undo by voice)
+  2. Credit limit warning
+  3. End-of-day summary
+  4. Price list ("2 kilo arisi" -> amount)
+  5. UPI pay page and reminders for customers
+
+DONE WHEN: Customers can see their bill and pay by UPI.
+
+======================================================================
+STAGE 10: GO ONLINE
+======================================================================
+BUILD: The app on the internet, so it works from anywhere and customers
+can open their links.
+
+LEARN FIRST:
+  - Cloud servers (renting a small Linux server), domain names,
+    real https certificates (Let's Encrypt)
+  - Keeping secrets on a server, backups off the server
+  - Costs: server, Sarvam, Claude key
+  - Privacy for customer phone numbers and records
+
+BUILD STEPS:
+  Set up the server -> copy the app -> domain + https ->
+  switch the AI to Claude for speed -> move the backups to a second place.
+
+DONE WHEN: The shop works on mobile data, and customers can open
+their bill link.
+
+======================================================================
+STAGE 11: REAL SHOPS
+======================================================================
+  - A native Tamil speaker checks all the wording
+  - Test with 2-3 real shopkeepers, watch them use it, fix what confuses them
+  - Keep improving from their feedback
+
+======================================================================
+TIME GUIDE (about 1-2 hours a day)
+======================================================================
+  Stages 1-2  : about 3-4 weeks
+  Stages 3-4  : about 4-5 weeks
+  Stages 5-6  : about 4-6 weeks
+  Stages 7-8  : about 4 weeks
+  Stages 9-11 : ongoing
+
+======================================================================
+WHERE TO LOOK IN THE REAL PROJECT (~/khata-project)
+======================================================================
+  Stage 2 : src/db.ts, src/ledger.ts, src/money.ts, test/ledger.test.ts
+  Stage 3 : src/server/main.ts, src/server/app.ts, test/api.test.ts
+  Stage 4 : public/index.html, public/app.js, public/i18n.js, public/style.css
+  Stage 5 : public/recorder.js, src/server/stt.ts, scripts/cert.ts
+  Stage 6 : src/parse/rules.ts, src/parse/numbers.ts, src/parse/names.ts,
+            src/parse/phone.ts, src/parse/claude.ts, src/parse/local.ts,
+            src/parse/draft.ts
+  Stage 7 : src/parse/settle.ts, src/parse/asks.ts, src/queries.ts,
+            src/parse/reply.ts, src/parse/items.ts
+  Stage 8 : src/backup.ts, src/export.ts, public/pin.js,
+            scripts/backup.ts, scripts/restore.ts, scripts/autostart.ts
+
+TIPS:
+  - Never practise on your live notebook. Run a practice copy with:
+      PORT=3001 HTTPS_PORT=3444 DATABASE_PATH=./practice.db npm start
+  - Run "npm test" before every commit.
+  - Free resources: javascript.info, MDN "Learn web development",
+    sqlbolt.com (SQL).
