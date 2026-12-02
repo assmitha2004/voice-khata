@@ -160,12 +160,17 @@ function header(title, back = false) {
   return h('header', { class: 'top' },
     back && h('button', { class: 'icon-btn', 'aria-label': t('back'), onclick: () => history.length > 1 ? history.back() : go('/') }, '←'),
     h('h1', {}, title),
-    h('button', { class: 'chip-btn', onclick: toggleLang }, t('language')),
+    // Both languages shown; the one in use is highlighted. Tap the one you want.
+    h('div', { class: 'lang-switch', role: 'group', 'aria-label': 'Language / மொழி' },
+      [['ta', 'தமிழ்'], ['en', 'English']].map(([code, label]) =>
+        h('button', { class: state.lang === code ? 'on' : '', 'aria-pressed': state.lang === code ? 'true' : 'false', lang: code,
+          onclick: () => setLang(code) }, label))),
     state.token && !back && h('button', { class: 'icon-btn', 'aria-label': t('settings'), onclick: () => go('/settings') }, '⚙'));
 }
 
-function toggleLang() {
-  state.lang = state.lang === 'ta' ? 'en' : 'ta';
+function setLang(code) {
+  if (state.lang === code) return;
+  state.lang = code;
   localStorage.setItem(LS.lang, state.lang);
   render();
   if (state.sheet) renderSheet();
