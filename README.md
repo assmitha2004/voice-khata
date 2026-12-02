@@ -28,7 +28,7 @@ Open `http://localhost:3000` on a phone (Chrome on Android recommended). Tap the
 | Say (Tamil, Tanglish or English) | What happens |
 |---|---|
 | *Ravi anna ku 250 arisi* | Draft credit ₹250 for Ravi anna, item rice. One tap to save. |
-| *Gandhi street Ravi anna ku 250* | Same, and the address picks the right Ravi when there are two. Without it the card asks "Which Ravi anna?" — say or type the address, or tap. Addresses match however they're said: *காந்தி தெரு* = *Gandhi st* = *near Gandhi street*. |
+| *Ravi anna 98765 43210 ku 250* | Same, and the mobile number picks the right Ravi when there are two. Without it the card asks "Which Ravi anna?": say or type their number (the **last 4 digits** are enough), or tap. The number is never taken as the amount. |
 | *Ravi anna 200 kuduthaar* | Payment ₹200. |
 | *Ravi anna arisi ku paadhi kuduthaar* | Payment of **half** the rice entry (₹500 rice → ₹250), linked to it, with the note *அரிசி ₹500-க்கு பாதி கொடுத்தார்*. Also *mukkaal* (¾), *kaal* (¼), *muzhusa* (all that's left). |
 | *Ravi anna kanakku settle pannitaar* / *full ah kuduthaar* / *முழு பாக்கியும் கொடுத்தார்* / *baaki vekkaama kuduthaar* / *paid in full* | Payment of his **whole balance**, read from the ledger. The card shows and can read the bill it clears; after saving, a "fully paid ✓" receipt to hear or send. Negated forms (*full ah kudukala*, *innum baaki irukku*) are not full. "Full" for one item (*paal ku muzhusa*) pays just that item. Word list: `src/parse/settle.ts`. |
@@ -45,9 +45,9 @@ More questions (the AI or the offline rules pick one from this menu; the numbers
 | *Yaaru romba baaki?* | Who owes the most, and the shop's total dues |
 | *Inniku evlo vasool?* | Money received today (or yesterday, this week, this month), with each payment |
 
-**Every customer needs a house number, a street and a mobile number** ("12, Gandhi street", "98765 43210"; the number is used to send the bill on WhatsApp), so two people with the same name are never mixed up: same street and different house = different people; if only the street is said and two of them live on it, the app asks for the house number. A house number said in a sentence ("12 Gandhi street Ravi anna 200 kuduthaar", "number 12", "காந்தி தெரு 12-ல") is never taken as the amount. A payment for an item ("Ravi paal ku 50 kuduthaar") is taken off that item, and the app replies *"முடிஞ்சது! பால் ₹50 முழுசா கட்டியாச்சு. ரவி அண்ணா மொத்தம் இன்னும் ₹260 தரணும்."*
+**Every customer needs a mobile number**, and it is what tells customers apart: one number belongs to one customer in a shop, while two people may share a name ("Ravi anna 98765 43210" and "Ravi anna 91234 56789" are different people). Adding a number that's already saved picks that customer instead of making a copy. The number is also used to send the bill on WhatsApp. It is checked by our own code from what was said; it is never sent to an AI. A payment for an item ("Ravi paal ku 50 kuduthaar") is taken off that item, and the app replies *"முடிஞ்சது! பால் ₹50 முழுசா கட்டியாச்சு. ரவி அண்ணா மொத்தம் இன்னும் ₹260 தரணும்."*
 
-Safety: the same customer + amount saved in the last 15 minutes shows a "said twice?" warning (the button becomes *Save again*). Names match across scripts (ரவி = Ravi), but the app never picks between two people with the same name on its own. Two customers can share a name only with different addresses.
+Safety: the same customer + amount saved in the last 15 minutes shows a "said twice?" warning (the button becomes *Save again*). Names match across scripts (ரவி = Ravi), but the app never picks between two people with the same name on its own: it asks for the number, or you tap.
 
 **Understanding varied speech needs an AI model.** Two choices, set in `.env`:
 - **Free, on your own machine:** `OLLAMA_MODEL=gemma4:e4b` with [Ollama](https://ollama.com) running (`ollama serve`; `ollama pull gemma4:e4b` once, 6.6 GB). About 12 s per sentence on an ordinary CPU; nothing leaves the machine. `OLLAMA_URL` defaults to `http://127.0.0.1:11434`.
@@ -130,9 +130,9 @@ Shop endpoints need `Authorization: Bearer <token>` (the token is returned once 
 | POST | `/api/shops` | Sign up `{name, upiVpa?}` → `{shop, token}` |
 | GET | `/api/shop` | Current shop |
 | GET | `/api/customers` | Customers with balances, highest due first |
-| POST | `/api/customers` | Add `{name, address?, phone?}` → includes `shareUrl`. 409 `DUPLICATE_CUSTOMER` / `ADDRESS_NEEDED` with `customerIds` when the same name exists |
-| PATCH | `/api/customers/:id` | Change `{address?, phone?}` |
-| POST | `/api/customers/pick` | "Which Ravi?" `{candidateIds, address}` → `{status: matched|uncertain|none, …}` |
+| POST | `/api/customers` | Add `{name, phone}` (10-digit mobile, required) → includes `shareUrl`. 400 `PHONE_REQUIRED` / `PHONE_INVALID`; 409 `PHONE_TAKEN` with `customerIds` (whose number it is) when the same name exists |
+| PATCH | `/api/customers/:id` | Change `{phone}` (409 `PHONE_TAKEN` if it's someone else's) |
+| POST | `/api/customers/pick` | "Which Ravi?" `{candidateIds, spoken}` (full number or last 4+ digits) → `{status: matched|uncertain|none, …}` |
 | GET | `/api/customers/:id` | Customer + full history with running balance |
 | GET | `/api/customers/:id/bill` | Open bill: lines since last settled, part payments, total |
 | GET | `/api/customers/:id/recent` | Credits a payment could be towards + entries from the last 15 min |

@@ -126,7 +126,7 @@ details summary { cursor: pointer; color: var(--muted); padding: 8px 0; }
 .answer-lines { margin: 10px 0 12px; padding-left: 18px; color: var(--ink); }
 .answer-lines li { margin: 4px 0; }
 
-/* addresses, bills, "paid towards" */
+/* phone, bills, "paid towards" */
 .addr { display: flex; gap: 10px; align-items: baseline; padding: 0 16px; color: var(--muted, #666); }
 .why { margin: 10px 0 0; font-weight: 600; }
 .smart { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: #f3f0ff; line-height: 1.5; font-size: 1.05rem; }
@@ -146,9 +146,8 @@ details summary { cursor: pointer; color: var(--muted); padding: 8px 0; }
 
 .settled { color: var(--paid, #1b7a3d); }
 
-.house-street { display: flex; gap: 8px; }
-.house-street .house { flex: 0 0 34%; }
-.house-street .street { flex: 1; }
+.phone-row { display: flex; gap: 8px; align-items: flex-end; }
+.phone-row label { flex: 1; }
 .hint { font-size: .85rem; opacity: .75; margin: 4px 0 8px; }
 .actions.wrap { flex-wrap: wrap; }
 

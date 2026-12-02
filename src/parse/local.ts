@@ -75,7 +75,7 @@ export async function ollamaJson<T>(m: LocalModel, system: string, user: string,
 export async function localExtract(
   m: LocalModel, transcript: string, knownCustomers: NamedCustomer[], opts: { onUsage?: (u: ExtractUsage) => void } = {},
 ): Promise<ExtractedFields> {
-  const { value, usage } = await ollamaJson(m, SYSTEM, `Known customers (id | name | address):\n${customerTable(knownCustomers)}\n\n<transcript>${transcript}</transcript>`, FieldsSchema, JSON_SCHEMA);
+  const { value, usage } = await ollamaJson(m, SYSTEM, `Known customers (id | name):\n${customerTable(knownCustomers)}\n\n<transcript>${transcript}</transcript>`, FieldsSchema, JSON_SCHEMA);
   opts.onUsage?.(usage);
   return value;
 }

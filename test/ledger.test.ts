@@ -12,7 +12,7 @@ const key = (s: string) => `test-key-${s}`;
 beforeEach(() => {
   db = openDb(':memory:');
   shop = createShop(db, { name: 'Murugan Stores', upiVpa: 'murugan@okaxis' });
-  ravi = addCustomer(db, shop.id, { name: 'Ravi Anna' });
+  ravi = addCustomer(db, shop.id, { name: 'Ravi Anna', phone: '9876543210' });
 });
 
 const credit = (amountPaise: number, k: string, note: string | null = null) =>
@@ -97,19 +97,21 @@ test('one shop cannot write to or reverse another shop\'s customers', () => {
     .run(other.id, ravi.id, key('raw')), /does not belong/);
 });
 
-test('customer names are matched case/space-insensitively and must be unique per shop', () => {
+test('the mobile number tells customers apart: required, checked, unique per shop; names may repeat', () => {
   assert.equal(findCustomerByName(db, shop.id, '  ravi   ANNA ')?.id, ravi.id);
-  assert.throws(() => addCustomer(db, shop.id, { name: 'ravi anna' }), (e: any) => e.code === 'DUPLICATE_CUSTOMER');
-  // Same name in Tamil script is the same person: refused too, pointing at the existing customer.
-  assert.throws(() => addCustomer(db, shop.id, { name: 'ரவி அண்ணா' }), (e: any) => e.code === 'DUPLICATE_CUSTOMER' && e.customerIds[0] === ravi.id);
-  // ...but another Ravi is fine once addresses tell them apart; the first one must get an address first.
-  assert.throws(() => addCustomer(db, shop.id, { name: 'Ravi', address: 'Market road' }), (e: any) => e.code === 'ADDRESS_NEEDED');
-  updateCustomer(db, shop.id, ravi.id, { address: 'Gandhi street' });
-  const other = addCustomer(db, shop.id, { name: 'ரவி அண்ணா', address: 'மார்க்கெட் ரோடு' });
-  assert.equal(other.address, 'மார்க்கெட் ரோடு');
-  assert.throws(() => addCustomer(db, shop.id, { name: 'Ravi anna', address: 'market rd' }), (e: any) => e.code === 'DUPLICATE_CUSTOMER' && e.customerIds[0] === other.id);
-  assert.throws(() => addCustomer(db, shop.id, { name: 'Ravi anna' }), (e: any) => e.code === 'ADDRESS_NEEDED');
-  assert.throws(() => updateCustomer(db, shop.id, other.id, { address: 'காந்தி தெரு' }), (e: any) => e.code === 'DUPLICATE_CUSTOMER');
+  assert.throws(() => addCustomer(db, shop.id, { name: 'Murugan' }), (e: any) => e.code === 'PHONE_REQUIRED');
+  assert.throws(() => addCustomer(db, shop.id, { name: 'Murugan', phone: '12345' }), (e: any) => e.code === 'PHONE_INVALID');
+  // Ravi's number again, under any name: refused, pointing at Ravi.
+  assert.throws(() => addCustomer(db, shop.id, { name: 'Murugan', phone: '+91 98765 43210' }), (e: any) => e.code === 'PHONE_TAKEN' && e.customerIds[0] === ravi.id);
+  // Another Ravi (even spelled the same, or in Tamil) with his own number is a different person.
+  const other = addCustomer(db, shop.id, { name: 'ரவி அண்ணா', phone: '91234 56789' });
+  assert.equal(other.phone, '9123456789');
+  assert.equal(addCustomer(db, shop.id, { name: 'Ravi Anna', phone: '9000000001' }).name, 'Ravi Anna');
+  assert.throws(() => updateCustomer(db, shop.id, other.id, { phone: '9876543210' }), (e: any) => e.code === 'PHONE_TAKEN');
+  assert.equal(updateCustomer(db, shop.id, other.id, { phone: '9123400000' }).phone, '9123400000');
+  // The same number may be used in another shop.
+  const shop2 = createShop(db, { name: 'Other shop' });
+  assert.equal(addCustomer(db, shop2.id, { name: 'Ravi', phone: '9876543210' }).phone, '9876543210');
 });
 
 test('statement: unknown token returns nothing; known token gives running balance newest-first', () => {
@@ -123,13 +125,13 @@ test('statement: unknown token returns nothing; known token gives running balanc
 });
 
 test('share tokens are unique and long', () => {
-  const b = addCustomer(db, shop.id, { name: 'Lakshmi' });
+  const b = addCustomer(db, shop.id, { name: 'Lakshmi', phone: '9000000002' });
   assert.notEqual(b.share_token, ravi.share_token);
   assert.ok(ravi.share_token.length >= 22);
 });
 
 test('listCustomers shows who owes most first', () => {
-  const b = addCustomer(db, shop.id, { name: 'Lakshmi' });
+  const b = addCustomer(db, shop.id, { name: 'Lakshmi', phone: '9000000002' });
   credit(1000, 'a');
   recordEntry(db, { shopId: shop.id, customerId: b.id, kind: 'credit', amountPaise: 5000, source: 'voice', idempotencyKey: key('b') });
   assert.deepEqual(listCustomers(db, shop.id).map((c) => [c.name, c.balance_paise]), [['Lakshmi', 5000], ['Ravi Anna', 1000]]);

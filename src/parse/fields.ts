@@ -12,8 +12,6 @@ export interface ExtractedFields {
    */
   intent: 'entry' | 'question' | 'bill';
   customer_name: string | null;
-  /** Street / area / landmark said to tell people with the same name apart, as spoken. */
-  customer_address: string | null;
   /** AI only: the known customer's id when it is sure; checked again by our code. */
   customer_id?: number | null;
   /** AI only: known customers it could be, when it is not sure. */

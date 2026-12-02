@@ -55,14 +55,14 @@ export function periodTotals(db: DB, shopId: number, customerId: number | null, 
   };
 }
 
-export interface Debtor { id: number; name: string; address: string | null; balance_paise: number }
+export interface Debtor { id: number; name: string; phone: string | null; balance_paise: number }
 
 /** Who owes the most (balance above zero), largest first. */
 export function topDebtors(db: DB, shopId: number, limit = 5): { top: Debtor[]; count: number; total_paise: number } {
   // Same balance as everywhere else: the entry_deltas view (reversals included).
   const rows = db.prepare(`
-    SELECT c.id, c.name, c.address, COALESCE(SUM(d.delta_paise), 0) AS balance_paise
+    SELECT c.id, c.name, c.phone, COALESCE(SUM(d.delta_paise), 0) AS balance_paise
     FROM customers c LEFT JOIN entry_deltas d ON d.customer_id = c.id
     WHERE c.shop_id = ? GROUP BY c.id HAVING balance_paise > 0 ORDER BY balance_paise DESC, c.id`).all(shopId) as any[];
-  return { top: rows.slice(0, limit).map((r) => ({ id: r.id, name: r.name, address: r.address, balance_paise: r.balance_paise })), count: rows.length, total_paise: rows.reduce((a, r) => a + r.balance_paise, 0) };
+  return { top: rows.slice(0, limit).map((r) => ({ id: r.id, name: r.name, phone: r.phone, balance_paise: r.balance_paise })), count: rows.length, total_paise: rows.reduce((a, r) => a + r.balance_paise, 0) };
 }

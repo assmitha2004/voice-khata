@@ -14,7 +14,7 @@ import { createApp } from '../src/server/app.ts';
 function seeded(path: string) {
   const db = openDb(path);
   const shop = createShop(db, { name: 'Kumar Stores' });
-  const c = addCustomer(db, shop.id, { name: 'Ravi anna', address: '12, Gandhi street', phone: '9876543210' });
+  const c = addCustomer(db, shop.id, { name: 'Ravi anna', phone: '9876500003' });
   recordEntry(db, { shopId: shop.id, customerId: c.id, kind: 'credit', amountPaise: 25000, note: 'அரிசி', source: 'voice', idempotencyKey: 'bk-test-0001' });
   return { db, shop, c };
 }
@@ -62,8 +62,8 @@ test('exports: CSV for Excel (Tamil-safe, formula-safe) and a full JSON backup, 
   const db = openDb(':memory:');
   const shop = createShop(db, { name: 'Kumar Stores' });
   const other = createShop(db, { name: 'Other' });
-  const c = addCustomer(db, shop.id, { name: '=HYPERLINK("x")', address: '12, Gandhi street', phone: '9876543210' });
-  const o = addCustomer(db, other.id, { name: 'Secret', address: '1, X street', phone: '9000000000' });
+  const c = addCustomer(db, shop.id, { name: '=HYPERLINK("x")', phone: '9876500004' });
+  const o = addCustomer(db, other.id, { name: 'Secret', phone: '9000000000' });
   recordEntry(db, { shopId: shop.id, customerId: c.id, kind: 'credit', amountPaise: 25050, note: 'அரிசி, 5kg', source: 'voice', idempotencyKey: 'ex-test-0001' });
   const p = recordEntry(db, { shopId: shop.id, customerId: c.id, kind: 'payment', amountPaise: 10000, source: 'manual', idempotencyKey: 'ex-test-0002' });
   reverseEntry(db, { shopId: shop.id, entryId: p.entry.id, idempotencyKey: 'ex-test-0003' });
@@ -78,7 +78,7 @@ test('exports: CSV for Excel (Tamil-safe, formula-safe) and a full JSON backup, 
   const A = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
   try {
     const H = { authorization: `Bearer ${tok.token}`, 'content-type': 'application/json' };
-    const cust = (await (await fetch(A + '/api/customers', { method: 'POST', headers: H, body: JSON.stringify({ name: '=HYPERLINK("x")', address: '12, Gandhi street', phone: '9876543210' }) })).json() as any).customer;
+    const cust = (await (await fetch(A + '/api/customers', { method: 'POST', headers: H, body: JSON.stringify({ name: '=HYPERLINK("x")', phone: '9876500005' }) })).json() as any).customer;
     await fetch(A + '/api/entries', { method: 'POST', headers: H, body: JSON.stringify({ customerId: cust.id, kind: 'credit', amountPaise: 25050, note: 'அரிசி, 5kg', source: 'voice', idempotencyKey: 'ex-http-0001' }) });
 
     const r = await fetch(A + '/api/export/entries.csv', { headers: H });
@@ -94,7 +94,7 @@ test('exports: CSV for Excel (Tamil-safe, formula-safe) and a full JSON backup, 
     assert.ok(!text.includes('Secret'), 'never another shop');
 
     const cs = await (await fetch(A + '/api/export/customers.csv', { headers: H })).text();
-    assert.match(cs, /12, Gandhi street"?,9876543210,250\.50,250\.50,0\.00/);
+    assert.match(cs, /HYPERLINK.*,9876500005,250\.50,250\.50,0\.00/);
 
     const js = await (await fetch(A + '/api/export/backup.json', { headers: H })).json() as any;
     assert.equal(js.format, 'voice-khata-backup');

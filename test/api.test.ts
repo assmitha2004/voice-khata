@@ -49,7 +49,7 @@ test('shop endpoints require a valid token', async () => {
 
 test('full flow: speak -> draft -> confirm -> balance -> customer link', async () => {
   const { token } = await newShop();
-  const add = await call('POST', '/api/customers', { name: 'Ravi Anna', address: '1, Test street', phone: '9876543210' }, token);
+  const add = await call('POST', '/api/customers', { name: 'Ravi Anna', phone: '9876500006' }, token);
   assert.equal(add.status, 201);
   const ravi = add.json.customer;
   assert.match(ravi.shareUrl, /^https:\/\/khata\.test\/c\/[A-Za-z0-9_-]{22}$/);
@@ -95,7 +95,7 @@ test('full flow: speak -> draft -> confirm -> balance -> customer link', async (
 
 test('questions are answered from the ledger, with reversals excluded', async () => {
   const { token } = await newShop('Question Stores');
-  const ravi = (await call('POST', '/api/customers', { name: 'Ravi Anna', address: '1, Test street', phone: '9876543210' }, token)).json.customer;
+  const ravi = (await call('POST', '/api/customers', { name: 'Ravi Anna', phone: '9876500007' }, token)).json.customer;
   const add = (kind: string, amountPaise: number) =>
     call('POST', '/api/entries', { customerId: ravi.id, kind, amountPaise, source: 'manual', idempotencyKey: key() }, token);
 
@@ -130,7 +130,7 @@ test('questions are answered from the ledger, with reversals excluded', async ()
 
 test('reusing an idempotency key for a different amount is a 409', async () => {
   const { token } = await newShop();
-  const c = (await call('POST', '/api/customers', { name: 'Lakshmi', address: '1, Test street', phone: '9876543210' }, token)).json.customer;
+  const c = (await call('POST', '/api/customers', { name: 'Lakshmi', phone: '9876500008' }, token)).json.customer;
   const k = key();
   await call('POST', '/api/entries', { customerId: c.id, kind: 'credit', amountPaise: 5000, source: 'manual', idempotencyKey: k }, token);
   const r = await call('POST', '/api/entries', { customerId: c.id, kind: 'credit', amountPaise: 9000, source: 'manual', idempotencyKey: k }, token);
@@ -140,7 +140,7 @@ test('reusing an idempotency key for a different amount is a 409', async () => {
 
 test('reverse an entry; second reverse is refused', async () => {
   const { token } = await newShop();
-  const c = (await call('POST', '/api/customers', { name: 'Selvam', address: '1, Test street', phone: '9876543210' }, token)).json.customer;
+  const c = (await call('POST', '/api/customers', { name: 'Selvam', phone: '9876500009' }, token)).json.customer;
   const e = (await call('POST', '/api/entries', { customerId: c.id, kind: 'credit', amountPaise: 4000, source: 'manual', idempotencyKey: key() }, token)).json.entry;
   const r1 = await call('POST', `/api/entries/${e.id}/reverse`, { idempotencyKey: key(), note: 'wrong person' }, token);
   assert.equal(r1.status, 201);
@@ -155,7 +155,7 @@ test('reverse an entry; second reverse is refused', async () => {
 test('shops are isolated from each other', async () => {
   const a = await newShop('A');
   const b = await newShop('B');
-  const c = (await call('POST', '/api/customers', { name: 'Ravi', address: '1, Test street', phone: '9876543210' }, a.token)).json.customer;
+  const c = (await call('POST', '/api/customers', { name: 'Ravi', phone: '9876500010' }, a.token)).json.customer;
   assert.equal((await call('GET', `/api/customers/${c.id}`, undefined, b.token)).status, 404);
   const r = await call('POST', '/api/entries', { customerId: c.id, kind: 'credit', amountPaise: 100, source: 'manual', idempotencyKey: key() }, b.token);
   assert.equal(r.status, 404);
@@ -164,12 +164,12 @@ test('shops are isolated from each other', async () => {
 
 test('input validation: floats, unknown fields, bad JSON, wrong content type', async () => {
   const { token } = await newShop();
-  const c = (await call('POST', '/api/customers', { name: 'Ravi', address: '1, Test street', phone: '9876543210' }, token)).json.customer;
+  const c = (await call('POST', '/api/customers', { name: 'Ravi', phone: '9876500011' }, token)).json.customer;
   const base = { customerId: c.id, kind: 'credit', source: 'manual', idempotencyKey: key() };
   assert.equal((await call('POST', '/api/entries', { ...base, amountPaise: 250.5 }, token)).status, 400);
   assert.equal((await call('POST', '/api/entries', { ...base, amountPaise: -100 }, token)).status, 400);
   assert.equal((await call('POST', '/api/entries', { ...base, amountPaise: 100, balance: 0 }, token)).status, 400);
-  assert.equal((await call('POST', '/api/customers', { name: 'ravi', address: '1, Test street', phone: '9876543210' }, token)).status, 409);
+  assert.equal((await call('POST', '/api/customers', { name: 'Murugan', phone: '98765 00011' }, token)).status, 409, 'that number is already Ravi');
   const bad = await fetch(base_() + '/api/customers', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: '{oops' });
   assert.equal(bad.status, 400);
   const wrongType = await fetch(base_() + '/api/customers', { method: 'POST', headers: { 'content-type': 'text/plain', authorization: `Bearer ${token}` }, body: 'x' });
@@ -180,7 +180,7 @@ const base_ = () => base;
 test('public link: unknown token 404, no UPI link when nothing is due or no UPI ID', async () => {
   assert.equal((await call('GET', '/api/public/' + 'a'.repeat(22))).status, 404);
   const { token } = await newShop('No UPI', null);
-  const c = (await call('POST', '/api/customers', { name: 'Ravi', address: '1, Test street', phone: '9876543210' }, token)).json.customer;
+  const c = (await call('POST', '/api/customers', { name: 'Ravi', phone: '9876500013' }, token)).json.customer;
   await call('POST', '/api/entries', { customerId: c.id, kind: 'credit', amountPaise: 100, source: 'manual', idempotencyKey: key() }, token);
   assert.equal((await call('GET', '/api/public/' + c.shareUrl.split('/c/')[1])).json.upiLink, null);
 });

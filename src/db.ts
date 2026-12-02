@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { existsSync } from 'node:fs';
 import { MAX_ENTRY_PAISE } from './money.ts';
 
 const NOW = `(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`;
@@ -143,13 +144,68 @@ export const MIGRATIONS: string[] = [
     );
   END;
   `,
+  // v4: customers are told apart by their MOBILE NUMBER, not an address. Addresses are removed; one number
+  // belongs to one customer in a shop (two people may share a name). If two customers somehow had the same
+  // number, the older one keeps it and the newer one must have theirs added again.
+  // openDb() saves a copy of the notebook before migrating (khata.db.before-v4), so nothing is lost.
+  `
+  DROP TRIGGER entries_customer_in_shop;
+  DROP TRIGGER customers_no_delete;
+  CREATE TABLE customers_v4 (
+    id           INTEGER PRIMARY KEY,
+    shop_id      INTEGER NOT NULL REFERENCES shops(id),
+    name         TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    name_key     TEXT NOT NULL,
+    phone        TEXT CHECK (phone IS NULL OR (length(phone) = 10 AND phone NOT GLOB '*[^0-9]*')),
+    share_token  TEXT NOT NULL UNIQUE,
+    created_at   TEXT NOT NULL DEFAULT ${NOW}
+  ) STRICT;
+  INSERT INTO customers_v4 (id, shop_id, name, name_key, phone, share_token, created_at)
+    SELECT id, shop_id, name, name_key,
+      CASE
+        WHEN phone GLOB '[6-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]' THEN phone
+        WHEN replace(replace(replace(phone, ' ', ''), '-', ''), '+', '') GLOB '91[6-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+          THEN substr(replace(replace(replace(phone, ' ', ''), '-', ''), '+', ''), 3)
+        WHEN replace(replace(phone, ' ', ''), '-', '') GLOB '[6-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+          THEN replace(replace(phone, ' ', ''), '-', '')
+        ELSE NULL
+      END,
+      share_token, created_at FROM customers;
+  UPDATE customers_v4 SET phone = NULL
+    WHERE phone IS NOT NULL AND id > (SELECT MIN(o.id) FROM customers_v4 o WHERE o.shop_id = customers_v4.shop_id AND o.phone = customers_v4.phone);
+  DROP TABLE customers;
+  ALTER TABLE customers_v4 RENAME TO customers;
+  CREATE UNIQUE INDEX customers_by_phone ON customers (shop_id, phone) WHERE phone IS NOT NULL;
+  CREATE INDEX customers_by_name ON customers (shop_id, name_key);
+
+  CREATE TRIGGER customers_no_delete BEFORE DELETE ON customers
+  BEGIN SELECT RAISE(ABORT, 'customers cannot be deleted'); END;
+
+  CREATE TRIGGER entries_customer_in_shop BEFORE INSERT ON entries
+  BEGIN
+    SELECT RAISE(ABORT, 'customer does not belong to shop')
+    WHERE NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = NEW.customer_id AND c.shop_id = NEW.shop_id);
+  END;
+  `,
 ];
 
 export type DB = DatabaseSync;
 
+/** For tests: how many migrations there are, and building an old notebook (migrations up to `version`). */
+export const MIGRATIONS_FOR_TEST = MIGRATIONS.length;
+export function migrateTo(db: DB, version: number): void {
+  for (let v = 0; v < version; v++) { db.exec(MIGRATIONS[v]!); db.exec(`PRAGMA user_version = ${v + 1}`); }
+}
+
 export function openDb(path = ':memory:'): DB {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+  // About to change an existing notebook's tables: keep a copy of it as it was first.
+  const { user_version: v } = db.prepare('PRAGMA user_version').get() as { user_version: number };
+  if (path !== ':memory:' && v > 0 && v < MIGRATIONS.length) {
+    const copy = `${path}.before-v${MIGRATIONS.length}`;
+    if (!existsSync(copy)) db.prepare('VACUUM INTO ?').run(copy);
+  }
   migrate(db);
   return db;
 }

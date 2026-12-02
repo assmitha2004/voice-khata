@@ -198,7 +198,7 @@ function renderHome() {
       ? h('ul', { class: 'list' }, state.customers.map((c) => h('li', {},
           h('button', { class: 'row', onclick: () => go(`/c/${c.id}`) },
             h('span', { class: 'name' }, c.name,
-              (c.address || c.lastEntryAt) && h('span', { class: 'sub' }, [c.address, c.lastEntryAt && shortDate(c.lastEntryAt, state.lang)].filter(Boolean).join(' · '))),
+              (c.phone || c.lastEntryAt) && h('span', { class: 'sub' }, [showMobile(c.phone), c.lastEntryAt && shortDate(c.lastEntryAt, state.lang)].filter(Boolean).join(' · '))),
             balanceAmt(c.balancePaise)))))
       : h('p', { class: 'empty' }, t('noCustomers')),
   );
@@ -216,9 +216,7 @@ function renderCustomer(id) {
   };
   mount(
     header(c.name, true),
-    h('div', { class: 'addr' }, c.address ? '📍 ' + c.address : '',
-      h('button', { class: 'link-btn', onclick: () => editAddress(c) }, c.address ? t('editAddress') : t('addAddress'))),
-    h('div', { class: 'addr' }, c.phone ? h('a', { href: 'tel:' + c.phone }, '📞 ' + c.phone.replace(/^(\d{5})(\d{5})$/, '$1 $2')) : '',
+    h('div', { class: 'addr' }, c.phone ? h('a', { href: 'tel:' + c.phone }, '📞 ' + showMobile(c.phone)) : '',
       h('button', { class: 'link-btn', onclick: () => editPhone(c) }, c.phone ? t('editPhone') : t('addPhone'))),
     h('div', { class: 'summary' }, h('div', { class: 'label' }, t('balance')), h('div', { class: 'big' }, formatPaise(c.balancePaise))),
     pendingBanner(),
@@ -453,7 +451,7 @@ function logout(ask) {
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null;
-/** Where the next thing heard goes: normally a new draft; the card's own mic sets it to "pick by address". */
+/** Where the next thing heard goes: normally a new draft; the card's own mic sets it to "pick by phone number". */
 let voiceTarget = null;
 function onHeard(text) {
   const target = voiceTarget;
@@ -481,7 +479,7 @@ function speakDraft(s) {
     : t('sayDraftCredit', { name, amount, item: itemOr(s.item.trim()) }) + '. ' + t('sayConfirm'));
 }
 function voiceEnded() {
-  if (voiceTarget && (state.sheet?.listeningForAddress || state.sheet?.listeningForNew)) { state.sheet.listeningForAddress = false; state.sheet.listeningForNew = false; voiceTarget = null; renderSheet(); }
+  if (voiceTarget && (state.sheet?.listeningForPhone || state.sheet?.listeningForNew)) { state.sheet.listeningForPhone = false; state.sheet.listeningForNew = false; voiceTarget = null; renderSheet(); }
 }
 
 function renderDock() {
@@ -631,7 +629,7 @@ async function makeDraft(text, fromMic = false) {
 
 const portionWord = (p) => p ? t(`portion_${p.num}_${p.den}`) : '';
 const itemOr = (note) => note || t('goods');
-const who = (c) => c.address ? `${c.name} · ${c.address}` : c.name;
+const who = (c) => c.phone ? `${c.name} · ${showMobile(c.phone)}` : c.name;
 
 /** Bill lines as short sentences: what was taken, what was paid and towards what. All numbers from the ledger. */
 function billLines(bill) {
@@ -836,9 +834,9 @@ async function openCustomerBill(c) {
 function blankSheet() {
   return {
     mode: 'manual', transcript: null, issues: [],
-    customerId: null, customerName: null, customerAddress: null,
-    candidates: [], spokenName: null, spokenAddress: null, picking: false, search: '',
-    newName: '', newHouse: '', newStreet: '', newPhone: '', addrQuery: '', pickMsg: null, pickBusy: false,
+    customerId: null, customerName: null, customerPhone: null,
+    candidates: [], spokenName: null, spokenPhone: null, picking: false, search: '',
+    newName: '', newPhone: '', phoneQuery: '', pickMsg: null, pickBusy: false,
     kind: 'credit', amountInput: '', amountTouched: false, draftPaise: null, amountText: null, amountOptions: [], item: '', noteTouched: false,
     portion: null, appliesTo: null, appliesOptions: [], recent: null, serverRepeat: null,
     wholeBalance: null, bill: null, balancePaise: null,
@@ -851,9 +849,9 @@ function openFromDraft(d, fromMic = false) {
   const m = d.customer.match;
   state.sheet = Object.assign(blankSheet(), {
     mode: 'voice', transcript: d.transcript, issues: d.issues,
-    customerId: m?.id ?? null, customerName: m?.name ?? null, customerAddress: m?.address ?? null,
-    candidates: d.customer.candidates, spokenName: d.customer.spokenName, spokenAddress: d.customer.spokenAddress,
-    newName: d.customer.spokenName ?? '', ...splitHouse(d.customer.spokenAddress),
+    customerId: m?.id ?? null, customerName: m?.name ?? null, customerPhone: m?.phone ?? null,
+    candidates: d.customer.candidates, spokenName: d.customer.spokenName, spokenPhone: d.customer.spokenPhone,
+    newName: d.customer.spokenName ?? '', newPhone: d.customer.spokenPhone ?? '',
     kind: d.kind, amountInput: d.amountPaise ? paiseToInput(d.amountPaise) : '', draftPaise: d.amountPaise,
     amountText: d.amountText, amountOptions: d.amountOptions, item: d.item ?? '',
     portion: d.portion, appliesTo: d.appliesTo, appliesOptions: d.appliesOptions,
@@ -871,14 +869,14 @@ function openFromDraft(d, fromMic = false) {
 function openManual(c, kind, transcript = null) {
   hideToast();
   state.sheet = Object.assign(blankSheet(), {
-    transcript, kind, customerId: c?.id ?? null, customerName: c?.name ?? null, customerAddress: c?.address ?? null,
+    transcript, kind, customerId: c?.id ?? null, customerName: c?.name ?? null, customerPhone: c?.phone ?? null,
   });
   renderSheet();
   if (c) loadRecent();
 }
 
 function closeSheet() {
-  if (state.sheet?.listeningForAddress) { voiceTarget = null; }
+  if (state.sheet?.listeningForPhone) { voiceTarget = null; }
   state.sheet = null;
   document.querySelector('.backdrop')?.remove();
 }
@@ -946,7 +944,7 @@ function minutesAgo(iso) {
 }
 
 const AMOUNT_ISSUES = ['AMOUNT_MISSING', 'AMOUNT_NOT_IN_SPEECH', 'AMOUNT_UNCLEAR'];
-const CUSTOMER_ISSUES = ['CUSTOMER_MISSING', 'CUSTOMER_UNCERTAIN', 'CUSTOMER_NOT_FOUND', 'ADDRESS_NEEDED', 'ADDRESS_DIFFERS'];
+const CUSTOMER_ISSUES = ['CUSTOMER_MISSING', 'CUSTOMER_UNCERTAIN', 'CUSTOMER_NOT_FOUND', 'PHONE_NEEDED', 'PHONE_DIFFERS'];
 const LIVE_ISSUES = ['POSSIBLE_REPEAT', 'MORE_THAN_DUE', 'NOTHING_DUE', 'NOT_FULL_BALANCE']; // recomputed here as the card changes
 
 /** Read the bill a full payment clears, and ask to confirm. */
@@ -993,7 +991,7 @@ function renderSheet() {
   const issueText = (i) => t('issue_' + i, { name: s.spokenName ?? '' });
 
   const pick = (c) => {
-    Object.assign(s, { customerId: c.id, customerName: c.name, customerAddress: c.address ?? null, picking: false, pickMsg: null, recent: null, appliesTo: null, appliesOptions: [] });
+    Object.assign(s, { customerId: c.id, customerName: c.name, customerPhone: c.phone ?? null, picking: false, pickMsg: null, recent: null, appliesTo: null, appliesOptions: [] });
     renderSheet();
     loadRecent();
   };
@@ -1002,23 +1000,23 @@ function renderSheet() {
   // customer field
   let customerField;
   if (s.customerId && !s.picking) {
-    customerField = h('div', { class: 'chosen' }, who({ name: s.customerName, address: s.customerAddress }),
+    customerField = h('div', { class: 'chosen' }, who({ name: s.customerName, phone: s.customerPhone }),
       h('button', { class: 'link-btn', type: 'button', onclick: () => { s.picking = true; renderSheet(); } }, t('change')));
   } else {
     const q = s.search.trim().toLowerCase();
     const others = state.customers.filter((c) => !s.candidates.some((x) => x.id === c.id)
-      && (!q || c.name.toLowerCase().includes(q) || (c.address ?? '').toLowerCase().includes(q))).slice(0, 12);
-    const sameName = s.issues.includes('ADDRESS_NEEDED') && s.candidates.length > 1;
+      && (!q || c.name.toLowerCase().includes(q) || (/\d{3,}/.test(q) && (c.phone ?? '').includes(q.replace(/\D/g, ''))))).slice(0, 12);
+    const sameName = s.issues.includes('PHONE_NEEDED') && s.candidates.length > 1;
     customerField = h('div', {},
       sameName
-        ? h('div', { class: 'label' }, t('whichAddress', { name: s.spokenName ?? s.candidates[0].name }))
+        ? h('div', { class: 'label' }, t('whichPhone', { name: s.spokenName ?? s.candidates[0].name }))
         : h('div', { class: 'label' }, t('whichCustomer')),
       h('div', { class: 'chips' }, s.candidates.map((c) => chip(c, 'suggest'))),
-      // Say or type the address to pick among same-name customers.
-      sameName && h('form', { class: 'inline', onsubmit: (ev) => { ev.preventDefault(); pickByAddress(s.addrQuery); } },
-        h('input', { value: s.addrQuery, placeholder: t('addressPlaceholder'), 'aria-label': t('address'), oninput: (ev) => { s.addrQuery = ev.target.value; } }),
+      // Say or type their number (or its last 4 digits) to pick among same-name customers.
+      sameName && h('form', { class: 'inline', onsubmit: (ev) => { ev.preventDefault(); pickByPhone(s.phoneQuery); } },
+        h('input', { value: s.phoneQuery, type: 'tel', inputmode: 'numeric', autocomplete: 'off', placeholder: t('phoneDigitsPlaceholder'), 'aria-label': t('phoneLabel'), oninput: (ev) => { s.phoneQuery = ev.target.value; } }),
         h('button', { class: 'btn', type: 'submit', disabled: s.pickBusy }, t('find')),
-        h('button', { class: 'btn mic-sm' + (s.listeningForAddress ? ' on' : ''), type: 'button', id: 'sheetMic', 'aria-label': t('sayAddress'), onclick: listenForAddress }, '🎤')),
+        h('button', { class: 'btn mic-sm' + (s.listeningForPhone ? ' on' : ''), type: 'button', id: 'sheetMic', 'aria-label': t('sayPhone'), onclick: listenForPhone }, '🎤')),
       s.pickMsg && h('p', { class: 'hint' }, s.pickMsg),
       !sameName && h('div', { class: 'chips' }, others.map((c) => chip(c, ''))),
       !sameName && h('div', { class: 'field' },
@@ -1026,17 +1024,15 @@ function renderSheet() {
           value: s.search, placeholder: t('searchCustomers'), 'aria-label': t('searchCustomers'),
           oninput: (ev) => { s.search = ev.target.value; const pos = ev.target.selectionStart; renderSheet(); const el = document.querySelector('.sheet input'); el?.focus(); el?.setSelectionRange(pos, pos); },
         })),
-      // New customer: name + address, prefilled from what was said.
-      h('details', { class: 'new-customer', open: s.issues.includes('CUSTOMER_NOT_FOUND') || s.issues.includes('ADDRESS_DIFFERS') || s.pickMsgNew || undefined },
+      // New customer: name + mobile number (the number tells customers apart), prefilled from what was said.
+      h('details', { class: 'new-customer', open: s.issues.includes('CUSTOMER_NOT_FOUND') || s.issues.includes('PHONE_DIFFERS') || s.pickMsgNew || undefined },
         h('summary', {}, t('addNew')),
         h('label', {}, t('newCustomerName'), h('input', { value: s.newName, maxlength: 100, oninput: (ev) => { s.newName = ev.target.value; } })),
-        h('div', { class: 'house-street' },
-          h('label', { class: 'house' }, t('houseLabel'), h('input', { value: s.newHouse, maxlength: 20, placeholder: t('housePlaceholder'), inputmode: 'text', oninput: (ev) => { s.newHouse = ev.target.value; } })),
-          h('label', { class: 'street' }, t('streetLabel'), h('input', { value: s.newStreet, maxlength: 180, placeholder: t('addressPlaceholder'), oninput: (ev) => { s.newStreet = ev.target.value; } })),
-          h('button', { class: 'btn mic-sm' + (s.listeningForNew ? ' on' : ''), type: 'button', 'aria-label': t('sayAddress'), onclick: listenForNewAddress }, '🎤')),
-        h('label', {}, t('phoneLabel'), h('input', { type: 'tel', inputmode: 'numeric', autocomplete: 'off', value: s.newPhone, maxlength: 16, placeholder: t('phonePlaceholder'), oninput: (ev) => { s.newPhone = ev.target.value; } })),
-        h('p', { class: 'hint' }, t('houseStreetHint')),
-        h('button', { class: 'btn', type: 'button', onclick: () => addCustomer(s.newName, s.newHouse, s.newStreet, s.newPhone) }, t('addCustomerBtn'))));
+        h('div', { class: 'phone-row' },
+          h('label', {}, t('phoneLabel'), h('input', { type: 'tel', inputmode: 'numeric', autocomplete: 'off', value: s.newPhone, maxlength: 16, placeholder: t('phonePlaceholder'), oninput: (ev) => { s.newPhone = ev.target.value; } })),
+          h('button', { class: 'btn mic-sm' + (s.listeningForNew ? ' on' : ''), type: 'button', 'aria-label': t('sayPhone'), onclick: listenForNewPhone }, '🎤')),
+        h('p', { class: 'hint' }, t('phoneHint')),
+        h('button', { class: 'btn', type: 'button', onclick: () => addCustomer(s.newName, s.newPhone) }, t('addCustomerBtn'))));
   }
 
   // payment towards a purchase ("paid half for the rice")
@@ -1065,7 +1061,7 @@ function renderSheet() {
         ' ', h('button', { class: 'link-btn', type: 'button', onclick: () => { s.amountInput = paiseToInput(s.balancePaise); s.draftPaise = s.balancePaise; s.amountText = s.wholeBalance.text; s.amountTouched = true; renderSheet(); } },
           t('useBalance', { balance: formatPaise(s.balancePaise) }))),
       // "Which Ravi?" is asked right at the customer field, so don't say it twice.
-      issues.filter((i) => !(i === 'ADDRESS_NEEDED' && s.candidates.length > 1)).map((i) => h('li', {}, issueText(i))),
+      issues.filter((i) => !(i === 'PHONE_NEEDED' && s.candidates.length > 1)).map((i) => h('li', {}, issueText(i))),
       rep && h('li', { class: 'warn' }, t('issue_POSSIBLE_REPEAT', { ago: minutesAgo(rep.createdAt) })),
       over && h('li', {}, t('issue_MORE_THAN_DUE'))),
     h('div', { class: 'field' }, h('div', { class: 'label' }, t('customer')), customerField),
@@ -1119,19 +1115,19 @@ function renderSheet() {
   document.body.append(backdrop);
 }
 
-/** "Which Ravi?" -> the address said or typed -> the server matches it (AI when available, else offline). */
-async function pickByAddress(text) {
+/** "Which Ravi?" -> their mobile number, or its last 4+ digits, said or typed. */
+async function pickByPhone(text) {
   const s = state.sheet;
   if (!s || !text?.trim()) return;
-  s.addrQuery = text.trim();
+  s.phoneQuery = text.trim();
   s.pickBusy = true;
   s.pickMsg = null;
   renderSheet();
   try {
-    const r = await api('POST', '/api/customers/pick', { candidateIds: s.candidates.map((c) => c.id), address: s.addrQuery });
+    const r = await api('POST', '/api/customers/pick', { candidateIds: s.candidates.map((c) => c.id), spoken: s.phoneQuery });
     if (state.sheet !== s) return;
     if (r.status === 'matched') {
-      Object.assign(s, { customerId: r.customer.id, customerName: r.customer.name, customerAddress: r.customer.address, picking: false });
+      Object.assign(s, { customerId: r.customer.id, customerName: r.customer.name, customerPhone: r.customer.phone, picking: false });
       loadRecent();
       if (!s.wholeBalance) speakDraft(s);
     } else if (r.status === 'uncertain') {
@@ -1139,9 +1135,9 @@ async function pickByAddress(text) {
       s.pickMsg = t('pickStillUnsure');
       if (talk(s.fromMic)) speak(s.pickMsg);
     } else {
-      s.pickMsg = t('noOneThere', { name: s.spokenName ?? s.candidates[0]?.name ?? '' });
-      Object.assign(s, splitHouse(s.addrQuery));
-      s.pickMsgNew = true;
+      s.pickMsg = t('noOneWithNumber', { name: s.spokenName ?? s.candidates[0]?.name ?? '' });
+      const full = mobile(s.phoneQuery);
+      if (full) { s.newPhone = full; s.pickMsgNew = true; }
       if (talk(s.fromMic)) speak(s.pickMsg);
     }
   } catch (e) {
@@ -1151,47 +1147,33 @@ async function pickByAddress(text) {
   renderSheet();
 }
 
-/** The sheet's own mic: the next thing heard is an address, not a new entry. */
-/** New customer: say "12 Gandhi street" and it fills both boxes. */
-function listenForNewAddress() {
+/** New customer: say the mobile number and it fills the box. */
+function listenForNewPhone() {
   const s = state.sheet;
   if (!s) return;
   if (s.listeningForNew) { toggleMic(); return; }
   s.listeningForNew = true;
   voiceTarget = (text) => {
     s.listeningForNew = false; voiceTarget = null;
-    const { phone, rest } = takeMobile(text);
-    if (phone) s.newPhone = phone;
-    if (rest.trim()) Object.assign(s, splitHouse(rest));
+    const ph = findMobileIn(text);
+    if (ph) s.newPhone = ph;
     renderSheet();
-    if (!s.newHouse || !s.newStreet) speak(t(s.newHouse ? 'needStreet' : 'needHouse', { name: s.newName }));
-    else if (!mobile(s.newPhone)) speak(t('needPhone', { name: s.newName }));
-    else speak(`${s.newHouse}, ${s.newStreet}. ${t('phoneLabel')} ${s.newPhone.split('').join(' ')}. ${t('sayConfirm')}`);
+    if (!mobile(s.newPhone)) speak(t('needPhone', { name: s.newName }));
+    else speak(`${t('phoneLabel')} ${s.newPhone.split('').join(' ')}. ${t('sayConfirm')}`);
   };
   renderSheet();
   toggleMic();
 }
 
-function listenForAddress() {
+/** The sheet's own mic: the next thing heard is a phone number (to pick among same-name customers), not a new entry. */
+function listenForPhone() {
   const s = state.sheet;
   if (!s) return;
-  if (s.listeningForAddress) { toggleMic(); return; }
-  s.listeningForAddress = true;
-  voiceTarget = (text) => { s.listeningForAddress = false; voiceTarget = null; pickByAddress(text); };
+  if (s.listeningForPhone) { toggleMic(); return; }
+  s.listeningForPhone = true;
+  voiceTarget = (text) => { s.listeningForPhone = false; voiceTarget = null; pickByPhone(text); };
   renderSheet();
   toggleMic();
-}
-
-/** "12 Gandhi street" / "door no 4/12A, காந்தி தெரு" -> { newHouse: "12", newStreet: "Gandhi street" } (the server checks it properly). */
-function splitHouse(address) {
-  const a = (address ?? '').trim();
-  const num = String.raw`\d{1,5}(?:[a-zA-Z](?![\p{L}]))?(?:\s*[\/-]\s*\d{1,5}[a-zA-Z]?)?`;
-  const m = new RegExp(String.raw`(?:^|[\s,])(?:(?:door|house|d\.?)\s*)?(?:no\.?|number|nambar|எண்|நம்பர்)?\s*[:#]?\s*(${num})(?![\d\p{L}\p{M}])`, 'iu').exec(a)
-    ?? new RegExp(String.raw`(?:^|[\s,])(${num})(?=\s*-?\s*(?:ஆம்|aam)\s*(?:number|nambar|நம்பர்)?)`, 'iu').exec(a);
-  if (!m) return { newHouse: '', newStreet: a };
-  const rest = a.slice(m.index + m[0].length).replace(/^\s*-?\s*(?:ஆம்|aam)?\s*(?:number|nambar|நம்பர்)?\s*(?:-?\s*(?:la|ல)(?![\p{L}\p{M}]))?/iu, '');
-  const street = (a.slice(0, m.index) + ' ' + rest).replace(/^[\s,.-]+|[\s,.-]+$/g, '').replace(/\s+/g, ' ');
-  return { newHouse: m[1].replace(/\s+/g, '').toUpperCase(), newStreet: street };
 }
 
 /** "98765 43210", "+91 98765-43210", "098765 43210" -> "9876543210"; null if not a mobile number (the server checks again). */
@@ -1201,43 +1183,42 @@ function mobile(raw) {
   else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
   return /^[6-9]\d{9}$/.test(d) ? d : null;
 }
-/** A mobile number said inside other words: "12 Gandhi street 98765 43210" -> { phone, rest: "12 Gandhi street" }. */
-function takeMobile(text) {
+/** A mobile number said inside other words ("his number 98765 43210") -> "9876543210", or null. */
+function findMobileIn(text) {
   for (const m of (text ?? '').matchAll(/(?:\+?91[\s-]*|0)?[6-9](?:[\s-]*\d){9}(?!\d)/g)) {
     const phone = mobile(m[0]);
-    if (phone) return { phone, rest: (text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length)).replace(/(?<![\p{L}\p{M}])(phone|mobile|cell|number|nambar|no|போன்|நம்பர்|மொபைல்|செல்)(?![\p{L}\p{M}])/giu, ' ').replace(/\s*,\s*(,\s*)*/g, ', ').replace(/^[\s,]+|[\s,]+$/g, '').replace(/\s+/g, ' ').trim() };
+    if (phone) return phone;
   }
-  return { phone: null, rest: text ?? '' };
+  return null;
 }
 
-async function addCustomer(name, house, street, phone) {
+/** "9876543210" -> "98765 43210". */
+function showMobile(n) {
+  return n && /^\d{10}$/.test(n) ? `${n.slice(0, 5)} ${n.slice(5)}` : (n ?? '');
+}
+
+async function addCustomer(name, phone) {
   const s = state.sheet;
   const nm = niceName(name);
   if (!nm) { s.error = t('needName'); renderSheet(); return; }
-  if (!house?.trim() || !/\d/.test(house)) { s.error = t('needHouse', { name: nm }); renderSheet(); return; }
-  if (!street?.trim()) { s.error = t('needStreet', { name: nm }); renderSheet(); return; }
   const ph = mobile(phone);
   if (!ph) { s.error = t(phone?.trim() ? 'badPhone' : 'needPhone', { name: nm }); renderSheet(); return; }
   s.error = null;
   try {
-    const { customer } = await api('POST', '/api/customers', { name: nm, address: `${house.trim()}, ${street.trim()}`, phone: ph });
+    const { customer } = await api('POST', '/api/customers', { name: nm, phone: ph });
     state.customers.push(customer);
-    Object.assign(s, { customerId: customer.id, customerName: customer.name, customerAddress: customer.address, picking: false, search: '', pickMsg: null });
+    Object.assign(s, { customerId: customer.id, customerName: customer.name, customerPhone: customer.phone, picking: false, search: '', pickMsg: null });
     loadRecent();
   } catch (e) {
     const ids = e.customerIds ?? [];
     const found = state.customers.filter((c) => ids.includes(c.id));
-    if (e.code === 'DUPLICATE_CUSTOMER' && found.length === 1) {
-      Object.assign(s, { customerId: found[0].id, customerName: found[0].name, customerAddress: found[0].address, picking: false });
-      toast(t('alreadyThere', { name: who(found[0]) }));
+    if (e.code === 'PHONE_TAKEN' && found.length === 1) {
+      // That number is already a customer: it's the same person (or the number was typed wrong).
+      Object.assign(s, { customerId: found[0].id, customerName: found[0].name, customerPhone: found[0].phone, picking: false });
+      toast(t('numberIsTheirs', { name: who(found[0]) }));
       loadRecent();
     } else if (e.code === 'PHONE_REQUIRED' || e.code === 'PHONE_INVALID') {
       s.error = t('badPhone', { name: nm });
-    } else if (e.code === 'ADDRESS_INCOMPLETE') {
-      s.error = t('needHouse', { name: nm });
-    } else if (e.code === 'ADDRESS_NEEDED') {
-      s.candidates = found;
-      s.error = found.some((c) => !c.address) ? t('existsNoAddress', { name: nm }) : t('needAddress', { name: nm });
     } else {
       s.error = t('error', { msg: e.message });
     }
@@ -1291,7 +1272,7 @@ async function confirmSheet() {
     const r = await api('POST', '/api/entries', body);
     closeSheet();
     if (s.kind === 'payment' && s.wholeBalance && s.bill && r.balancePaise <= 0) {
-      const c = state.customers.find((x) => x.id === s.customerId) ?? { id: s.customerId, name: s.customerName, address: s.customerAddress };
+      const c = state.customers.find((x) => x.id === s.customerId) ?? { id: s.customerId, name: s.customerName, phone: s.customerPhone };
       openReceipt(c, s.bill, paise, s.fromMic);
     } else {
       const done = doneMessage(s, paise, r.balancePaise);
@@ -1342,22 +1323,8 @@ async function editPhone(c) {
   try {
     await api('PATCH', `/api/customers/${c.id}`, { phone: mobile(v) });
   } catch (e) {
-    toast(t('error', { msg: e.message }));
-  }
-  refresh();
-}
-
-async function editAddress(c) {
-  const cur = splitHouse(c.address);
-  const house = prompt(t('houseLabel'), cur.newHouse);
-  if (house === null) return;
-  const street = prompt(t('streetLabel'), cur.newStreet);
-  if (street === null) return;
-  if (!/\d/.test(house) || !street.trim()) { toast(t('needHouse', { name: c.name })); return; }
-  try {
-    await api('PATCH', `/api/customers/${c.id}`, { address: `${house.trim()}, ${street.trim()}` });
-  } catch (e) {
-    toast(t('error', { msg: e.message }));
+    const owner = state.customers.find((x) => (e.customerIds ?? []).includes(x.id));
+    toast(e.code === 'PHONE_TAKEN' && owner ? t('numberTaken', { name: owner.name }) : t('error', { msg: e.message }));
   }
   refresh();
 }

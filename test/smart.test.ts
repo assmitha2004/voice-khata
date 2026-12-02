@@ -1,4 +1,4 @@
-// Same names told apart by address, cross-script names, "paid half of the rice", repeats, and bills.
+// Same names told apart by mobile number, cross-script names, "paid half of the rice", repeats, and bills.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,16 +8,15 @@ import { openDb, migrate, MIGRATIONS } from '../src/db.ts';
 import {
   createShop, addCustomer, recordEntry, reverseEntry, getBill, getCredits, findRecentSame, updateCustomer,
 } from '../src/ledger.ts';
-import { phoneticKey, compareAddresses } from '../src/parse/phonetic.ts';
+import { phoneticKey } from '../src/parse/phonetic.ts';
 import { matchCustomer, ruleExtract, buildDraft, applyLedgerContext, type ExtractedFields } from '../src/parse/index.ts';
 import { resolveCustomer, portionPaise } from '../src/parse/draft.ts';
-import { pickByAddress } from '../src/parse/pick.ts';
 import { createApp } from '../src/server/app.ts';
 
 let n = 0;
 const key = () => `test-key-${++n}-xxxxxxxx`;
 
-// ---------- names and addresses ----------
+// ---------- names and numbers ----------
 
 test('names sound the same across Tamil and English script', () => {
   for (const [a, b] of [['Ravi', 'ரவி'], ['Murugan', 'முருகன்'], ['Karthik', 'கார்த்திக்'], ['Lakshmi', 'லட்சுமி'], ['Senthil', 'செந்தில்']]) {
@@ -26,74 +25,58 @@ test('names sound the same across Tamil and English script', () => {
   assert.notEqual(phoneticKey('Murugan'), phoneticKey('Murali'));
 });
 
-test('addresses: same place said differently, different streets kept apart', () => {
-  assert.equal(compareAddresses('Gandhi street', 'காந்தி தெரு'), 'same');
-  assert.equal(compareAddresses('gandhi st', 'near Gandhi Street'), 'same');
-  assert.equal(compareAddresses('காந்தி தெருவில்', 'gandhi theru'), 'same');
-  assert.equal(compareAddresses('market road', 'மார்க்கெட் ரோடு'), 'same');
-  assert.equal(compareAddresses('Gandhi street', 'Gandhi road'), 'maybe');
-  assert.equal(compareAddresses('Gandhi street', 'Nehru street'), 'different');
-  assert.equal(compareAddresses('Anna nagar', 'KK nagar'), 'different');
-});
-
 const twoRavis = [
-  { id: 1, name: 'Ravi anna', address: 'Gandhi street' },
-  { id: 2, name: 'ரவி அண்ணா', address: 'மார்க்கெட் ரோடு' },
-  { id: 3, name: 'Murugan', address: null },
+  { id: 1, name: 'Ravi anna', phone: '9876543210' },
+  { id: 2, name: 'ரவி அண்ணா', phone: '9123456789' },
+  { id: 3, name: 'Murugan', phone: '9000000003' },
 ];
 
-test('same name: no address -> ask; address said (any script) -> that one', () => {
+test('same name: no number -> ask; number said (in any form) -> that one', () => {
   const none = matchCustomer('Ravi anna', twoRavis);
   assert.ok(none.status === 'uncertain' && none.reason === 'same_name');
   assert.deepEqual(none.status === 'uncertain' && none.candidates.map((c) => c.id), [1, 2]);
-  for (const addr of ['Gandhi street', 'காந்தி தெரு', 'gandhi st']) {
-    const m = matchCustomer('ரவி', twoRavis, addr);
-    assert.ok(m.status === 'matched' && m.customer.id === 1, addr);
+  for (const name of ['ரவி', 'Ravi anna', 'ravi']) {
+    const m = matchCustomer(name, twoRavis, '9876543210');
+    assert.ok(m.status === 'matched' && m.customer.id === 1, name);
   }
-  const m2 = matchCustomer('Ravi', twoRavis, 'market rd');
+  const m2 = matchCustomer('Ravi', twoRavis, '9123456789');
   assert.ok(m2.status === 'matched' && m2.customer.id === 2);
-  const other = matchCustomer('Ravi anna', twoRavis, 'Nehru street');
-  assert.ok(other.status === 'uncertain' && other.reason === 'same_name');
-  // Only one Murugan, no address saved, but the speaker named a place: ask, don't guess.
-  const mu = matchCustomer('Murugan', twoRavis, 'Gandhi street');
-  assert.ok(mu.status === 'uncertain' && mu.reason === 'address_differs');
+  // A number nobody has: one of these Ravis, or a new one? Ask.
+  const other = matchCustomer('Ravi anna', twoRavis, '9999999999');
+  assert.ok(other.status === 'uncertain' && other.reason === 'phone_differs');
+  const mu = matchCustomer('Murugan', twoRavis, '9999999999');
+  assert.ok(mu.status === 'uncertain' && mu.reason === 'phone_differs');
   assert.equal(matchCustomer('Murugan', twoRavis).status, 'matched');
 });
 
 const f = (x: Partial<ExtractedFields>): ExtractedFields => ({
-  intent: 'entry', customer_name: 'Ravi anna', customer_address: null, kind: 'credit', amount_text: '250', item: null, portion_text: null, ...x,
+  intent: 'entry', customer_name: 'Ravi anna', kind: 'credit', amount_text: '250', item: null, portion_text: null, ...x,
 });
 
-test("the AI's customer pick is checked: siblings need an address, invented addresses don't count", () => {
-  // AI sure it's #1, but there are two Ravis and no address was said -> ask.
+test("the AI's customer pick is checked: siblings need a number; the number comes from the speech, never the AI", () => {
+  // AI sure it's #1, but there are two Ravis and no number was said -> ask.
   let d = buildDraft({ transcript: 'Ravi anna ku 250', fields: f({ customer_id: 1 }), customers: twoRavis, extractor: 'claude' });
-  assert.ok(d.issues.includes('ADDRESS_NEEDED'));
+  assert.ok(d.issues.includes('PHONE_NEEDED'));
   assert.equal(d.ready, false);
-  // AI claims an address that isn't in the speech -> ignored.
-  d = buildDraft({ transcript: 'Ravi anna ku 250', fields: f({ customer_id: 1, customer_address: 'Gandhi street' }), customers: twoRavis, extractor: 'claude' });
-  assert.ok(d.issues.includes('ADDRESS_NEEDED'));
-  // Really said -> accepted.
-  d = buildDraft({ transcript: 'Gandhi street Ravi anna ku 250', fields: f({ customer_id: 1, customer_address: 'Gandhi street' }), customers: twoRavis, extractor: 'claude' });
-  assert.equal(d.customer.match?.id, 1);
+  // Number really said -> that Ravi, whatever the AI picked.
+  d = buildDraft({ transcript: 'Ravi anna 91234 56789 ku 250', fields: f({ customer_id: 1 }), customers: twoRavis, extractor: 'claude' });
+  assert.equal(d.customer.match?.id, 2);
+  assert.equal(d.amountPaise, 25000);
   assert.equal(d.ready, true);
-  // AI picks #2 but the said address is plainly #1's street -> not trusted.
-  const r = resolveCustomer(f({ customer_id: 2, customer_address: 'Gandhi street' }), twoRavis);
-  assert.equal(r.status, 'uncertain');
   // AI picks an id that doesn't exist -> offline matching decides.
   assert.equal(resolveCustomer(f({ customer_id: 99 }), twoRavis).status, 'uncertain');
+  // Only one Murugan: the AI's pick stands.
+  assert.equal(resolveCustomer(f({ customer_name: 'Murugan', customer_id: 3 }), twoRavis).status, 'matched');
 });
 
-test('rules (offline): address, bill and "paid half" sentences', () => {
-  let x = ruleExtract('Gandhi street Ravi anna ku 250 arisi');
-  assert.deepEqual([x.customer_name, x.customer_address, x.amount_text, x.item], ['Ravi anna', 'Gandhi street', '250', 'arisi']);
-  x = ruleExtract('Ravi anna Anna nagar 300 paal');
-  assert.deepEqual([x.customer_name, x.customer_address], ['Ravi anna', 'Anna nagar']);
+test('rules (offline): number, bill and "paid half" sentences', () => {
+  let x = ruleExtract('Ravi anna 98765 43210 ku 250 arisi');
+  assert.deepEqual([x.customer_name, x.amount_text, x.item], ['Ravi anna', '250', 'arisi']);
   x = ruleExtract('Ravi anna arisi ku paadhi kuduthaar');
   assert.deepEqual([x.intent, x.kind, x.customer_name, x.item, x.portion_text, x.amount_text], ['entry', 'payment', 'Ravi anna', 'arisi', 'paadhi', null]);
-  for (const t of ['Ravi anna bill anuppu', 'send Lakshmi akka bill', 'ரவி அண்ணா கணக்கு அனுப்பு', 'Gandhi street Ravi anna bill']) {
+  for (const t of ['Ravi anna bill anuppu', 'send Lakshmi akka bill', 'ரவி அண்ணா கணக்கு அனுப்பு', 'Ravi anna 98765 43210 bill']) {
     assert.equal(ruleExtract(t).intent, 'bill', t);
   }
-  assert.equal(ruleExtract('Gandhi street Ravi anna bill').customer_address, 'Gandhi street');
   assert.equal(ruleExtract('Ravi anna bill').customer_name, 'Ravi anna');
 });
 
@@ -133,7 +116,7 @@ test('same entry said again within minutes -> warning (never blocked)', () => {
 test('bill: open items since last settled, part payments explained, undone entries left out', () => {
   const db = openDb(':memory:');
   const shop = createShop(db, { name: 'S' });
-  const c = addCustomer(db, shop.id, { name: 'Ravi anna', address: 'Gandhi street' });
+  const c = addCustomer(db, shop.id, { name: 'Ravi anna', phone: '9876543210' });
   const e = (kind: 'credit' | 'payment', paise: number, note: string | null = null, appliesToEntryId: number | null = null) =>
     recordEntry(db, { shopId: shop.id, customerId: c.id, kind, amountPaise: paise, note, source: 'voice', idempotencyKey: key(), appliesToEntryId }).entry;
   e('credit', 10000, 'old');
@@ -155,7 +138,7 @@ test('bill: open items since last settled, part payments explained, undone entri
   assert.ok(findRecentSame(db, shop.id, c.id, 'credit', 6000));
   assert.equal(findRecentSame(db, shop.id, c.id, 'credit', 99900), undefined, 'undone entries are not repeats');
   // A payment can only point at a credit of the same customer.
-  const other = addCustomer(db, shop.id, { name: 'Murugan' });
+  const other = addCustomer(db, shop.id, { name: 'Murugan', phone: '9000000003' });
   assert.throws(() => recordEntry(db, { shopId: shop.id, customerId: other.id, kind: 'payment', amountPaise: 100, source: 'manual', idempotencyKey: key(), appliesToEntryId: rice.id }), /not a credit of this customer/);
   assert.throws(() => recordEntry(db, { shopId: shop.id, customerId: c.id, kind: 'credit', amountPaise: 100, source: 'manual', idempotencyKey: key(), appliesToEntryId: rice.id }), /only a payment/);
 });
@@ -170,19 +153,19 @@ test('upgrading an existing database keeps every customer and entry', () => {
     INSERT INTO entries (shop_id, customer_id, kind, amount_paise, source, idempotency_key) VALUES (1, 7, 'credit', 500, 'voice', 'k-0000001');`);
   migrate(raw);
   assert.equal((raw.prepare('PRAGMA user_version').get() as any).user_version, MIGRATIONS.length);
-  assert.equal((raw.prepare('SELECT name, address, share_token FROM customers WHERE id = 7').get() as any).share_token, 'tok_aaaaaaaaaaaaaaaaaaaa');
+  assert.equal((raw.prepare('SELECT name, phone, share_token FROM customers WHERE id = 7').get() as any).share_token, 'tok_aaaaaaaaaaaaaaaaaaaa');
   assert.equal((raw.prepare('SELECT count(*) AS n FROM entries').get() as any).n, 1);
   assert.equal((raw.prepare('PRAGMA foreign_keys').get() as any).foreign_keys, 1);
   assert.throws(() => raw.exec('DELETE FROM customers'), /cannot be deleted/);
   assert.throws(() => raw.exec(`INSERT INTO entries (shop_id, customer_id, kind, amount_paise, source, idempotency_key) VALUES (2, 7, 'credit', 5, 'voice', 'k-0000002')`), /does not belong|FOREIGN KEY/);
   const db = raw as any;
-  updateCustomer(db, 1, 7, { address: 'Gandhi street' });
-  assert.equal(addCustomer(db, 1, { name: 'Ravi', address: 'Market road' }).name, 'Ravi');
+  updateCustomer(db, 1, 7, { phone: '9876543210' });
+  assert.equal(addCustomer(db, 1, { name: 'Ravi', phone: '9123456789' }).name, 'Ravi', 'a second Ravi with his own number');
 });
 
 // ---------- the whole flow through the API (offline rules, no AI key) ----------
 
-test('API: two Ravis, ask by address, repeat warning, paid half, bill', async () => {
+test('API: two Ravis, ask by number, repeat warning, paid half, bill', async () => {
   const handler = createApp({ db: openDb(':memory:'), log: () => {} });
   const server = createServer((q, s) => void handler(q, s));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -194,17 +177,17 @@ test('API: two Ravis, ask by address, repeat warning, paid half, bill', async ()
   };
   try {
     tok = (await call('POST', '/api/shops', { name: 'Kadai' })).json.token;
-    const r1 = (await call('POST', '/api/customers', { name: 'Ravi anna', address: '12, Gandhi street', phone: '9876543210' })).json.customer;
-    const r2 = (await call('POST', '/api/customers', { name: 'ரவி அண்ணா', address: '5, மார்க்கெட் ரோடு', phone: '9876543210' })).json.customer;
-    const dup = await call('POST', '/api/customers', { name: 'ravi', address: '12 gandhi st', phone: '9876543210' });
+    const r1 = (await call('POST', '/api/customers', { name: 'Ravi anna', phone: '9876543210' })).json.customer;
+    const r2 = (await call('POST', '/api/customers', { name: 'ரவி அண்ணா', phone: '9123456789' })).json.customer;
+    const dup = await call('POST', '/api/customers', { name: 'ravi', phone: '98765 43210' });
     assert.equal(dup.status, 409);
     assert.deepEqual(dup.json.error.customerIds, [r1.id]);
 
-    // No address: the app must ask which Ravi.
+    // No number: the app must ask which Ravi.
     let d = (await call('POST', '/api/drafts', { transcript: 'Ravi anna ku 500 arisi' })).json.draft;
-    assert.ok(d.issues.includes('ADDRESS_NEEDED'));
+    assert.ok(d.issues.includes('PHONE_NEEDED'));
     assert.deepEqual(d.customer.candidates.map((c: any) => c.id).sort(), [r1.id, r2.id].sort());
-    const pick = (await call('POST', '/api/customers/pick', { candidateIds: [r1.id, r2.id], address: 'காந்தி தெரு' })).json;
+    const pick = (await call('POST', '/api/customers/pick', { candidateIds: [r1.id, r2.id], spoken: 'கடைசி நாலு 3210' })).json;
     assert.equal(pick.status, 'matched');
     assert.equal(pick.customer.id, r1.id);
 
@@ -212,13 +195,13 @@ test('API: two Ravis, ask by address, repeat warning, paid half, bill', async ()
     const rice = (await save({ customerId: r1.id, kind: 'credit', amountPaise: 50000, note: 'arisi' })).json.entry;
 
     // Same thing said again: warned.
-    d = (await call('POST', '/api/drafts', { transcript: 'Gandhi street Ravi anna ku 500 arisi' })).json.draft;
+    d = (await call('POST', '/api/drafts', { transcript: 'Ravi anna 98765 43210 ku 500 arisi' })).json.draft;
     assert.equal(d.customer.match.id, r1.id);
     assert.ok(d.issues.includes('POSSIBLE_REPEAT'));
     assert.equal(d.repeatOf.id, rice.id);
 
     // "Paid half for the rice"
-    d = (await call('POST', '/api/drafts', { transcript: 'Gandhi street Ravi anna arisi ku paadhi kuduthaar' })).json.draft;
+    d = (await call('POST', '/api/drafts', { transcript: 'Ravi anna 98765 43210 arisi ku paadhi kuduthaar' })).json.draft;
     assert.equal(d.kind, 'payment');
     assert.equal(d.appliesTo.id, rice.id);
     assert.equal(d.amountPaise, 25000);
@@ -228,7 +211,7 @@ test('API: two Ravis, ask by address, repeat warning, paid half, bill', async ()
     assert.equal(paid.json.entry.appliesToEntryId, rice.id);
 
     // Bill by voice: lines + total, all from the ledger.
-    const a = (await call('POST', '/api/drafts', { transcript: 'Gandhi street Ravi anna bill anuppu' })).json.answer;
+    const a = (await call('POST', '/api/drafts', { transcript: 'Ravi anna 98765 43210 bill anuppu' })).json.answer;
     assert.equal(a.mode, 'bill');
     assert.equal(a.status, 'matched');
     const bill = a.accounts[0].bill;
@@ -240,42 +223,36 @@ test('API: two Ravis, ask by address, repeat warning, paid half, bill', async ()
     const recent = (await call('GET', `/api/customers/${r1.id}/recent`)).json;
     assert.equal(recent.credits[0].remainingPaise, 25000);
     assert.equal((await call('GET', `/api/customers/${r1.id}/bill`)).json.bill.balancePaise, 25000);
-    assert.equal((await call('PATCH', `/api/customers/${r2.id}`, { address: '12 Gandhi st' })).status, 409);
+    assert.equal((await call('PATCH', `/api/customers/${r2.id}`, { phone: '9876543210' })).status, 409, "can't take Ravi anna's number");
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
 
-test('pick by address: offline when clear, "none" when nobody lives there', async () => {
-  assert.equal((await pickByAddress('market rd', twoRavis.slice(0, 2))).status, 'matched');
-  assert.equal((await pickByAddress('Nehru street', twoRavis.slice(0, 2))).status, 'none');
-});
-
 test('"how much should Ravi give" is a question; with an amount it stays an entry', () => {
-  for (const t of ['Gandhi street Ravi anna evlo tharanum', 'Ravi anna tharanum', 'ரவி அண்ணா எவ்வளவு தரணும்']) {
+  for (const t of ['Ravi anna evlo tharanum', 'Ravi anna tharanum', 'ரவி அண்ணா எவ்வளவு தரணும்']) {
     const x = ruleExtract(t);
     assert.equal(x.intent, 'question', t);
     assert.match(x.customer_name ?? '', /^(Ravi anna|ரவி அண்ணா)$/, t);
   }
-  assert.equal(ruleExtract('Gandhi street Ravi anna evlo tharanum').customer_address, 'Gandhi street');
   assert.equal(ruleExtract('Ravi anna 250 tharanum').intent, 'entry');
 });
 
-test('a model that translates instead of copying: same place / same fraction accepted, invented ones not', () => {
-  const tr = 'காந்தி தெரு ரவி அண்ணா அரிசிக்கு பாதி கொடுத்தார்';
-  const d = buildDraft({ transcript: tr, fields: f({ kind: 'payment', amount_text: null, item: 'arisi', customer_id: 1, customer_address: 'Gandhi Street', portion_text: 'paadhi' }), customers: twoRavis, extractor: 'local' });
+test('a model that translates instead of copying: same fraction accepted, invented ones not', () => {
+  const tr = 'ரவி அண்ணா 98765 43210 அரிசிக்கு பாதி கொடுத்தார்';
+  const d = buildDraft({ transcript: tr, fields: f({ kind: 'payment', amount_text: null, item: 'arisi', customer_id: 1, portion_text: 'paadhi' }), customers: twoRavis, extractor: 'local' });
   assert.equal(d.customer.match?.id, 1);
   assert.deepEqual(d.portion, { text: 'பாதி', num: 1, den: 2 });
-  // A different street, or a fraction that wasn't said, are still rejected.
-  const d2 = buildDraft({ transcript: tr, fields: f({ kind: 'payment', amount_text: null, customer_id: 1, customer_address: 'Nehru Street', portion_text: 'mukkaal' }), customers: twoRavis, extractor: 'local' });
-  assert.ok(d2.issues.includes('ADDRESS_NEEDED'));
+  // A fraction that wasn't said is rejected; without the number, two Ravis means ask.
+  const d2 = buildDraft({ transcript: 'ரவி அண்ணா அரிசிக்கு பாதி கொடுத்தார்', fields: f({ kind: 'payment', amount_text: null, customer_id: 1, portion_text: 'mukkaal' }), customers: twoRavis, extractor: 'local' });
+  assert.ok(d2.issues.includes('PHONE_NEEDED'));
   assert.equal(d2.portion, null);
 });
 
 test('AI leaves the amount out: our own number reader fills it from the speech', async () => {
   const { draftFromSpeech } = await import('../src/parse/index.ts');
   const client = { beta: { messages: { parse: async () => ({ stop_reason: 'end_turn', parsed_output: {
-    intent: 'entry', customer_name: 'Murugan', customer_address: null, customer_id: 3, candidate_ids: [], kind: 'credit', amount_text: null, item: '40 tea', portion_text: null,
+    intent: 'entry', customer_name: 'Murugan', customer_id: 3, candidate_ids: [], kind: 'credit', amount_text: null, item: '40 tea', portion_text: null,
   } }) } } } as any;
   const d = await draftFromSpeech('Murugan ku 40 tea', twoRavis, { client });
   assert.equal(d.amountPaise, 4000);

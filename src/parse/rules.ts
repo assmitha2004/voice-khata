@@ -2,7 +2,7 @@
 // or the AI call fails. Handles the common "<name> ku <amount> <item>" pattern.
 
 import { isCurrencyWord, type AmountMention } from './numbers.ts';
-import { findHouseNumbers, moneyScan } from './address.ts';
+import { findMobiles, moneyScan } from './phone.ts';
 import { PAYMENT_WORDS, mentionsPayment, looksLikeQuestion, looksLikeBill, findPortionWord, BILL_FILLER, type ExtractedFields } from './fields.ts';
 import { HONORIFICS } from './phonetic.ts';
 import { findWholeBalance, isSettleWord } from './settle.ts';
@@ -27,49 +27,7 @@ export function pickAmount(mentions: AmountMention[]): AmountMention | null {
   return notQty.length === 1 ? notQty[0]! : null;
 }
 
-/** Place words that mark an address ("Gandhi street", "kovil pakkam", "காந்தி தெரு"). */
-const PLACE = /^(street|st|theru|teru|road|rd|salai|nagar|colony|layout|cross|lane|kovil|koil|temple|market|veedhi|தெரு|சாலை|ரோடு|நகர்|காலனி|கோயில்|கோவில்|மார்க்கெட்|வீதி)(la|le|il|vil|ல|ில்|வில்)?$/iu;
-const PLACE_TAIL = new Set(['pakkam', 'pakkathula', 'kitta', 'la', 'பக்கம்', 'பக்கத்துல']);
-
 type Word = { text: string; start: number; end: number };
-
-/** Offline guess at a spoken address: a run of place words plus the one word before it ("Gandhi street"). */
-export function findAddress(words: Word[]): { text: string; start: number; end: number } | null {
-  const i = words.findIndex((w) => PLACE.test(w.text));
-  if (i < 0) return null;
-  let j = i;
-  while (j + 1 < words.length && (PLACE.test(words[j + 1]!.text) || PLACE_TAIL.has(words[j + 1]!.text.toLowerCase()))) j++;
-  const prev = words[i - 1];
-  // The word before is part of the address ("Gandhi street"), unless it's a kinship word ("Ravi anna street…") —
-  // except the place "Anna nagar".
-  const isPlaceName = !!prev && /^\p{L}/u.test(prev.text)
-    && (!HONORIFICS.has(prev.text.toLowerCase()) || (/^(anna|அண்ணா)$/iu.test(prev.text) && /nagar|நகர்/iu.test(words[i]!.text)));
-  const s = isPlaceName ? i - 1 : i;
-  const start = words[s]!.start, end = words[j]!.end;
-  return { text: words.slice(s, j + 1).map((w) => w.text).join(' ').replace(/(la|le|ல)$/u, '').trim(), start, end };
-}
-
-/**
- * The whole spoken address: street ("Gandhi street") plus a house number said with it
- * ("12 Gandhi street", "number 12", "Gandhi street 12-la") -> "12, Gandhi street".
- * Returns the parts of the transcript it covers, so they aren't taken as name, item or amount.
- */
-export function findSpokenAddress(transcript: string, words: Word[]): { text: string; spans: Array<[number, number]> } | null {
-  const street = findAddress(words);
-  const houses = findHouseNumbers(transcript);
-  // A house number belongs to the street when it is right next to it; one said with "number/no/எண்" counts anyway.
-  const near = street
-    ? houses.find((h) => (h.spanEnd <= street.start && street.start - h.spanEnd <= 3) || (h.spanStart >= street.end && h.spanStart - street.end <= 3))
-    : undefined;
-  const marked = houses.find((h) => h.spanStart !== h.start || h.spanEnd !== h.end);
-  const house = near ?? marked;
-  if (!street && !house) return null;
-  const spans: Array<[number, number]> = [];
-  if (street) spans.push([street.start, street.end]);
-  if (house) spans.push([house.spanStart, house.spanEnd]);
-  const text = house && street ? `${house.number}, ${street.text}` : house ? `No ${house.number}` : street!.text;
-  return { text, spans };
-}
 
 export function ruleExtract(transcript: string): ExtractedFields {
   const hasAmount = moneyScan(transcript).amounts.length > 0;
@@ -84,16 +42,17 @@ export function ruleExtract(transcript: string): ExtractedFields {
     const name = nameWords.filter((w) => !(item && isKnownItem(w))).join(' ') || null;
     // "Ravi kitta inniku evlo vandhuchu": a named customer makes a shop-wide question about them.
     const ask = asked.ask === 'collection' && name ? 'period' : asked.ask;
-    if (SHOP_ASKS.has(ask)) return { ...q, customer_name: null, customer_address: null, ask, period: asked.period };
+    if (SHOP_ASKS.has(ask)) return { ...q, customer_name: null, ask, period: asked.period };
     return { ...q, customer_name: name, item, ask, period: asked.period };
   }
   const settle = findWholeBalance(transcript);
   // "Ravi kanakku settle pannitaar" has an account word but is a statement, not "how much is the balance?".
   if (looksLikeQuestion(transcript, hasAmount || !!settle)) return questionExtract(transcript);
   const all = [...transcript.matchAll(/[\p{L}\p{M}]+|\d+(?:[,.]\d+)*|₹/gu)].map((m) => ({ text: m[0], start: m.index!, end: m.index! + m[0].length }));
-  const addr = findSpokenAddress(transcript, all);
-  const inAddr = (w: Word) => !!addr?.spans.some(([s, e]) => w.start < e && s < w.end);
-  const words = all.filter((w) => !inAddr(w));
+  // A mobile number said with the name ("Ravi 98765 43210 ku 200") is neither name, item nor amount.
+  const phones = findMobiles(transcript);
+  const inPhone = (w: Word) => phones.some((p) => w.start < p.end && p.start < w.end);
+  const words = all.filter((w) => !inPhone(w));
   const portionWord = mentionsPayment(transcript) ? findPortionWord(transcript) : null;
   const { amounts, unclear } = moneyScan(transcript);
   const amount = pickAmount(amounts);
@@ -154,7 +113,6 @@ export function ruleExtract(transcript: string): ExtractedFields {
   return {
     intent: 'entry',
     customer_name: customer,
-    customer_address: addr?.text ?? null,
     kind: mentionsPayment(transcript) || settle ? 'payment' : 'credit',
     amount_text: amount ? amount.text : null,
     item,
@@ -169,8 +127,7 @@ const QUESTION_VERB = /^[a-z]{4,}(aara|aaraa|angala|aangala|ucha|uchaa)$|^\p{Scr
 /** Question: the customer is whatever is left after removing question/balance/payment words. */
 function questionExtract(transcript: string, extraFiller: ReadonlySet<string> = new Set(), skip: (w: string) => boolean = () => false): ExtractedFields {
   const all = [...transcript.matchAll(/[\p{L}\p{M}]+/gu)].map((m) => ({ text: m[0], start: m.index!, end: m.index! + m[0].length }));
-  const addr = findSpokenAddress(transcript, all);
-  const words = all.filter((w) => !addr?.spans.some(([s, e]) => w.start < e && s < w.end)).map((w) => w.text);
+  const words = all.map((w) => w.text);
   const name = words
     .filter((w) => {
       const l = w.toLowerCase();
@@ -179,7 +136,7 @@ function questionExtract(transcript: string, extraFiller: ReadonlySet<string> = 
     .map((w) => w.replace(/'s$/i, ''))
     .map((w) => (/^[a-z]{4,}/i.test(w) && DATIVE_SUFFIX_LATIN.test(w) ? w.replace(DATIVE_SUFFIX_LATIN, '') : w));
   return {
-    intent: 'question', customer_name: name.length ? name.join(' ') : null, customer_address: addr?.text ?? null,
+    intent: 'question', customer_name: name.length ? name.join(' ') : null,
     kind: 'payment', amount_text: null, item: null, portion_text: null,
   };
 }

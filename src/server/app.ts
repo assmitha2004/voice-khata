@@ -11,9 +11,8 @@ import {
 } from '../ledger.ts';
 import { createShopWithToken, shopForToken } from '../auth.ts';
 import { draftFromSpeech, applyLedgerContext, type CreditOption, type LocalModel } from '../parse/index.ts';
-import { pickByAddress } from '../parse/pick.ts';
 import { smartReplyFor, factsFor, planLastPayment, planLastPurchase, planPeriod, planTopDebtors, planCollection, type ReplyPlan } from '../parse/reply.ts';
-import { addressProblems, splitAddress, joinAddress, mobileNumber } from '../parse/address.ts';
+import { pickByPhone } from '../parse/phone.ts';
 import { SHOP_ASKS, ASKS, PERIODS, type Ask, type Period } from '../parse/asks.ts';
 import { lastPayment, lastPurchase, periodTotals, topDebtors, type LedgerLine } from '../queries.ts';
 import { customersCsv, entriesCsv, shopExport } from '../export.ts';
@@ -60,9 +59,9 @@ const MAX_AUDIO = 44 + 16000 * 2 * 30;
 const IdemKey = z.string().min(8).max(128);
 const Bodies = {
   createShop: z.strictObject({ name: z.string().min(1).max(100), upiVpa: z.string().max(256).nullish() }),
-  addCustomer: z.strictObject({ name: z.string().min(1).max(100), phone: z.string().max(20).nullish(), address: z.string().max(200).nullish() }),
-  updateCustomer: z.strictObject({ phone: z.string().max(20).nullish(), address: z.string().max(200).nullish() }),
-  pickByAddress: z.strictObject({ candidateIds: z.array(z.number().int().positive()).min(1).max(20), address: z.string().min(1).max(300) }),
+  addCustomer: z.strictObject({ name: z.string().min(1).max(100), phone: z.string().max(20).nullish() }),
+  updateCustomer: z.strictObject({ phone: z.string().max(20).nullish() }),
+  pickByPhone: z.strictObject({ candidateIds: z.array(z.number().int().positive()).min(1).max(20), spoken: z.string().min(1).max(300) }),
   draft: z.strictObject({ transcript: z.string().min(1).max(500) }),
   reply: z.strictObject({
     customerId: z.number().int().positive().nullish(), transcript: z.string().min(1).max(500), lang: z.enum(['ta', 'en']),
@@ -127,7 +126,7 @@ export function createApp(opts: AppOptions) {
   const customerOut = (c: Customer & { balance_paise?: number; last_entry_at?: string | null }) => {
     const balance = c.balance_paise ?? getBalancePaise(db, c.id);
     return {
-      id: c.id, name: c.name, address: c.address, phone: c.phone, balancePaise: balance, balanceDisplay: formatPaise(balance),
+      id: c.id, name: c.name, phone: c.phone, balancePaise: balance, balanceDisplay: formatPaise(balance),
       lastEntryAt: c.last_entry_at ?? null, shareUrl: shareUrl(c.share_token), createdAt: c.created_at,
     };
   };
@@ -141,19 +140,6 @@ export function createApp(opts: AppOptions) {
     if (!r.success) throw new HttpError(400, 'INVALID_INPUT', r.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '));
     return r.data;
   };
-  /**
-   * Every customer needs a house number and a street, so two people with the same name are always told apart.
-   * Saved as "12, Gandhi street".
-   */
-  const fullAddress = (address: string | null | undefined): string => {
-    const missing = addressProblems(address);
-    if (missing.length) {
-      throw new HttpError(400, 'ADDRESS_INCOMPLETE', `address needs ${missing.map((m) => (m === 'house' ? 'a house number' : 'a street')).join(' and ')}`, { missing });
-    }
-    const { house, street } = splitAddress(address);
-    return joinAddress(house!, street);
-  };
-
   const lineOut = (l: LedgerLine | null) => l && {
     id: l.id, kind: l.kind, amountPaise: l.amount_paise, note: l.note, at: l.created_at, appliesToNote: l.applies_to_note,
   };
@@ -170,7 +156,7 @@ export function createApp(opts: AppOptions) {
   const shopAskOut = (shopId: number, ask: Ask, period: Period) => {
     if (ask === 'top_debtors') {
       const t = topDebtors(db, shopId, 5);
-      return { top: t.top.map((d) => ({ customer: { id: d.id, name: d.name, address: d.address }, balancePaise: d.balance_paise })), count: t.count, totalPaise: t.total_paise };
+      return { top: t.top.map((d) => ({ customer: { id: d.id, name: d.name, phone: d.phone }, balancePaise: d.balance_paise })), count: t.count, totalPaise: t.total_paise };
     }
     const p = periodTotals(db, shopId, null, period);
     return {
@@ -178,14 +164,6 @@ export function createApp(opts: AppOptions) {
       lines: p.lines.filter((l) => l.kind === 'payment').slice(-20).reverse()
         .map((l) => ({ ...lineOut(l), customerName: (l as any).customer_name as string, customerId: (l as any).customer_id as number })),
     };
-  };
-
-  /** Every customer needs a mobile number (to send the bill and the pay link). Saved as 10 digits. */
-  const phoneNumber = (phone: string | null | undefined): string => {
-    if (!phone?.trim()) throw new HttpError(400, 'PHONE_REQUIRED', 'phone number is required');
-    const n = mobileNumber(phone);
-    if (!n) throw new HttpError(400, 'PHONE_INVALID', 'phone must be a 10-digit Indian mobile number');
-    return n;
   };
 
   const customerOf = (shop: Shop, idParam: string) => {
@@ -231,29 +209,24 @@ export function createApp(opts: AppOptions) {
 
   route('POST', /^\/api\/customers$/, true, ({ shop, body }) => {
     const b = parse(Bodies.addCustomer, body);
-    const address = fullAddress(b.address);
-    return [201, { customer: customerOut(addCustomer(db, shop!.id, { ...b, address, phone: phoneNumber(b.phone) })) }];
+    // The mobile number is required and unique in the shop (checked in the ledger): it tells customers apart.
+    return [201, { customer: customerOut(addCustomer(db, shop!.id, b)) }];
   });
 
   route('PATCH', /^\/api\/customers\/(\d+)$/, true, ({ shop, params, body }) => {
     const b = parse(Bodies.updateCustomer, body);
-    if (b.address !== undefined) b.address = fullAddress(b.address);
-    if (b.phone !== undefined) b.phone = phoneNumber(b.phone);
     return [200, { customer: customerOut(updateCustomer(db, shop!.id, Number(params[0]), b)) }];
   }, true);
 
-  // "Which Ravi anna?" answered with an address (spoken or typed).
-  route('POST', /^\/api\/customers\/pick$/, true, async ({ shop, body }) => {
-    const b = parse(Bodies.pickByAddress, body);
-    if (!limiter(shop!.id)) throw new HttpError(429, 'RATE_LIMITED', 'too many requests, wait a moment');
+  // "Which Ravi anna?" answered with their mobile number, or its last 4+ digits (spoken or typed).
+  route('POST', /^\/api\/customers\/pick$/, true, ({ shop, body }) => {
+    const b = parse(Bodies.pickByPhone, body);
     const candidates = b.candidateIds.map((id) => getCustomer(db, shop!.id, id)).filter((c): c is Customer => !!c)
-      .map((c) => ({ id: c.id, name: c.name, address: c.address }));
+      .map((c) => ({ id: c.id, name: c.name, phone: c.phone }));
     if (!candidates.length) throw new HttpError(404, 'NOT_FOUND', 'customers not found');
-    const r = await pickByAddress(b.address, candidates, {
-      client: opts.anthropic ?? null, model: opts.claudeModel, local: opts.localModel ?? null,
-      onAiError: (e) => log(`pick: AI failed, used offline matching: ${String(e)}`),
-    });
-    return [200, r];
+    const hits = pickByPhone(b.spoken, candidates);
+    return [200, hits.length === 1 ? { status: 'matched', customer: hits[0] }
+      : hits.length > 1 ? { status: 'uncertain', candidates: hits } : { status: 'none' }];
   });
 
   // ---------- the shop's own data, to keep or open in Excel ----------
@@ -334,7 +307,7 @@ export function createApp(opts: AppOptions) {
   route('POST', /^\/api\/drafts$/, true, async ({ shop, body }) => {
     const b = parse(Bodies.draft, body);
     if (!limiter(shop!.id)) throw new HttpError(429, 'RATE_LIMITED', 'too many drafts, wait a moment');
-    const customers = listCustomers(db, shop!.id).map((c) => ({ id: c.id, name: c.name, address: c.address }));
+    const customers = listCustomers(db, shop!.id).map((c) => ({ id: c.id, name: c.name, phone: c.phone }));
     let draft = await draftFromSpeech(b.transcript, customers, {
       client: opts.anthropic ?? null,
       model: opts.claudeModel,
@@ -345,13 +318,13 @@ export function createApp(opts: AppOptions) {
     if (draft.intent === 'question' && draft.ask && SHOP_ASKS.has(draft.ask)) {
       return [200, { answer: {
         mode: 'question', ask: draft.ask, period: draft.period ?? 'today', transcript: draft.transcript,
-        spokenName: null, spokenAddress: null, status: 'matched', accounts: [],
+        spokenName: null, spokenPhone: null, status: 'matched', accounts: [],
         shop: shopAskOut(shop!.id, draft.ask, draft.period ?? 'today'), extractor: draft.extractor,
       } }];
     }
     if (draft.intent === 'question' || draft.intent === 'bill') {
       // Answer from the ledger. The AI only said who was asked about; every number here comes from the DB.
-      const { match, candidates, spokenName, spokenAddress } = draft.customer;
+      const { match, candidates, spokenName, spokenPhone } = draft.customer;
       const ask = draft.intent === 'question' ? draft.ask ?? 'balance' : 'balance';
       const people = match ? [match] : candidates;
       return [200, { answer: {
@@ -359,13 +332,13 @@ export function createApp(opts: AppOptions) {
         ask, period: draft.period, item: draft.item,
         transcript: draft.transcript,
         spokenName,
-        spokenAddress,
+        spokenPhone,
         status: match ? 'matched' : candidates.length ? 'uncertain' : spokenName ? 'not_found' : 'no_name',
         accounts: people.map((c) => {
           const s = getAccountSummary(db, shop!.id, c.id);
           const full = getCustomer(db, shop!.id, c.id)!;
           return {
-            customer: { id: c.id, name: c.name, address: c.address ?? null, phone: full.phone, shareUrl: shareUrl(full.share_token) },
+            customer: { id: c.id, name: c.name, phone: full.phone, shareUrl: shareUrl(full.share_token) },
             bill: billOut(getBill(db, shop!.id, c.id)),
             balancePaise: s.balance_paise,
             creditTotalPaise: s.credit_total_paise,
@@ -416,7 +389,7 @@ export function createApp(opts: AppOptions) {
     const due = st.balance_paise;
     return [200, {
       shop: { name: st.shop.name },
-      customer: { name: st.customer.name, address: st.customer.address },
+      customer: { name: st.customer.name },
       balancePaise: due,
       balanceDisplay: formatPaise(due),
       upiLink: st.shop.upi_vpa && due > 0
@@ -514,7 +487,7 @@ function toHttpError(err: unknown): HttpError {
   if (err instanceof HttpError) return err;
   if (err instanceof MoneyError) return new HttpError(400, err.code, err.message);
   if (err instanceof LedgerError) {
-    const status = { NOT_FOUND: 404, INVALID_INPUT: 400, DUPLICATE_CUSTOMER: 409, ADDRESS_NEEDED: 409, IDEMPOTENCY_CONFLICT: 409, ALREADY_REVERSED: 409 }[err.code];
+    const status = { NOT_FOUND: 404, INVALID_INPUT: 400, PHONE_REQUIRED: 400, PHONE_INVALID: 400, PHONE_TAKEN: 409, IDEMPOTENCY_CONFLICT: 409, ALREADY_REVERSED: 409 }[err.code];
     return new HttpError(status, err.code, err.message, err.customerIds.length ? { customerIds: err.customerIds } : {});
   }
   return new HttpError(500, 'INTERNAL', 'something went wrong');

@@ -84,7 +84,7 @@ test('API: "paid everything" = the whole balance from the ledger, with the bill 
   const draft = async (t: string) => (await call('POST', '/api/drafts', { transcript: t })).draft;
   try {
     tok = (await call('POST', '/api/shops', { name: 'K' })).token;
-    const ravi = (await call('POST', '/api/customers', { name: 'Ravi anna', address: '1, Test street', phone: '9876543210' })).customer;
+    const ravi = (await call('POST', '/api/customers', { name: 'Ravi anna', phone: '9876500014' })).customer;
     const save = (kind: string, amountPaise: number, note: string) =>
       call('POST', '/api/entries', { customerId: ravi.id, kind, amountPaise, note, source: 'manual', idempotencyKey: `settle-test-${++n}` });
     let d = await draft('Ravi anna full ah kuduthaar');

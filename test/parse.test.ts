@@ -53,7 +53,7 @@ test('separate digit groups never merge into one number', () => {
 
 test('rules: the headline example', () => {
   assert.deepEqual(ruleExtract('Ravi anna ku 250, arisi'),
-    { intent: 'entry', customer_name: 'Ravi anna', customer_address: null, kind: 'credit', amount_text: '250', item: 'arisi', portion_text: null, whole_balance: false });
+    { intent: 'entry', customer_name: 'Ravi anna', kind: 'credit', amount_text: '250', item: 'arisi', portion_text: null, whole_balance: false });
 });
 
 test('rules: attached dative suffix in Tamil and Tanglish', () => {
@@ -92,7 +92,7 @@ test('names: exact, honorific-insensitive, uncertain, not found', () => {
 // ---------- draft validation: AI output is untrusted ----------
 
 const fields = (f: Partial<ExtractedFields>): ExtractedFields =>
-  ({ intent: 'entry', customer_name: 'Ravi Anna', customer_address: null, kind: 'credit', amount_text: '250', item: 'arisi', portion_text: null, ...f });
+  ({ intent: 'entry', customer_name: 'Ravi Anna', kind: 'credit', amount_text: '250', item: 'arisi', portion_text: null, ...f });
 
 test('draft: good extraction is ready for one-tap confirm', () => {
   const d = buildDraft({ transcript: 'Ravi anna ku 250, arisi', fields: fields({}), customers, extractor: 'claude' });

@@ -2,12 +2,12 @@
 // Every check here is deterministic: the AI's output is treated as an untrusted suggestion.
 
 import { randomUUID } from 'node:crypto';
-import { moneyScan } from './address.ts';
+import { moneyScan, findMobile } from './phone.ts';
 import { itemKeys, isKnownItem } from './items.ts';
 import type { Ask, Period } from './asks.ts';
 import { matchCustomer, type NamedCustomer, type NameMatch } from './names.ts';
 import { mentionsPayment, portionOf, findPortionWord, type ExtractedFields } from './fields.ts';
-import { nameSoundKey, compareAddresses, phoneticKey, addressTokens, HONORIFICS } from './phonetic.ts';
+import { nameSoundKey, HONORIFICS } from './phonetic.ts';
 import { findWholeBalance, hasNegation } from './settle.ts';
 
 export type IssueCode =
@@ -18,8 +18,8 @@ export type IssueCode =
   | 'CUSTOMER_MISSING'
   | 'CUSTOMER_UNCERTAIN'    // pick from candidates
   | 'CUSTOMER_NOT_FOUND'    // offer to add a new customer
-  | 'ADDRESS_NEEDED'        // several customers have this name: say or tap which address
-  | 'ADDRESS_DIFFERS'       // the only customer with this name lives elsewhere: them, or a new person?
+  | 'PHONE_NEEDED'          // several customers have this name: say their mobile number (or its last digits) or tap
+  | 'PHONE_DIFFERS'         // the number said is nobody's, but someone has this name: them, or a new person?
   | 'KIND_CHECK'            // warning: credit/payment disagrees with payment words in the speech
   | 'POSSIBLE_REPEAT'       // warning: the same entry was saved a few minutes ago
   | 'MORE_THAN_DUE'         // warning: the payment is more than what is left on that purchase
@@ -45,7 +45,7 @@ export interface Draft {
   /** Every amount found in the speech, for one-tap correction. */
   amountOptions: Array<{ paise: number; text: string }>;
   item: string | null;
-  customer: { spokenName: string | null; spokenAddress: string | null; match: NamedCustomer | null; candidates: NamedCustomer[] };
+  customer: { spokenName: string | null; spokenPhone: string | null; match: NamedCustomer | null; candidates: NamedCustomer[] };
   /** "paid half of the rice": the fraction heard. The amount is computed by our code from the chosen credit. */
   portion: { text: string; num: number; den: number } | null;
   /** Payment: the credit it is paid towards (filled by applyLedgerContext). */
@@ -75,25 +75,6 @@ function locate(hay: string, needle: string): [number, number] | null {
   return m ? [m.index, m.index + m[0].length] : null;
 }
 
-/**
- * Was this address really said? Either word for word, or the same place in other words/script:
- * every part of it ("Gandhi" + "street") is in the speech ("காந்தி தெரு").
- */
-function addressWasSaid(transcript: string, address: string): boolean {
-  if (locateLoose(transcript, address)) return true;
-  const want = addressTokens(address);
-  const have = new Set(addressTokens(transcript));
-  return want.length > 0 && want.every((t) => have.has(t));
-}
-
-/** Every word of `needle` appears in `hay` (any order, ignoring punctuation and case). */
-function locateLoose(hay: string, needle: string): boolean {
-  const words = (t: string) => [...norm(t).matchAll(/[\p{L}\p{M}]+|\d+/gu)].map((m) => m[0]);
-  const have = new Set(words(hay));
-  const want = words(needle);
-  return want.length > 0 && want.every((w) => have.has(w));
-}
-
 export function buildDraft(args: {
   transcript: string;
   fields: ExtractedFields;
@@ -103,7 +84,7 @@ export function buildDraft(args: {
   const { transcript, customers, extractor } = args;
   let { fields } = args;
   const issues: IssueCode[] = [];
-  // Numbers that are not money: a house number ("12 Gandhi street"), "5th cross", and
+  // Numbers that are not money: a mobile number ("98765 43210"), "2nd", and
   // "oru paisa kooda baaki vekkaama" (not even one paisa left: that "oru" is not ₹1).
   const scan = moneyScan(transcript);
   if (fields.amount_text) {
@@ -133,15 +114,11 @@ export function buildDraft(args: {
       }
     }
   }
-  // A number that is part of the spoken address ("காந்தி தெரு 14") is not a second amount.
-  const addressNumbers = new Set((fields.customer_address ?? '').match(/\d+/g) ?? []);
-  const otherAmounts = scan.amounts.filter((a) => !(addressNumbers.has(a.text) && a.text !== amountText));
-  if (amountPaise !== null && otherAmounts.length > 1) issues.push('MULTIPLE_AMOUNTS');
+  if (amountPaise !== null && scan.amounts.length > 1) issues.push('MULTIPLE_AMOUNTS');
 
   // --- customer ---
-  // An address only counts if it was really said (the AI must not invent one to settle who it is).
-  const saidAddress = fields.customer_address?.trim() && addressWasSaid(transcript, fields.customer_address) ? fields.customer_address.trim() : null;
-  const spokenAddress = saidAddress;
+  // A mobile number settles who it is. It is read from the speech by our code, never taken from the AI.
+  const spokenPhone = findMobile(transcript)?.number ?? null;
   // "Ravi anna paal ku 50 kuduthaar": the item can stick to the name ("Ravi anna paal").
   // If the full name is nobody but the name without its last word is someone, that last word is the item.
   if (fields.customer_id == null && fields.customer_name) {
@@ -151,18 +128,18 @@ export function buildDraft(args: {
     const vague = (r: NameMatch) => r.status === 'not_found' || (r.status === 'uncertain' && r.reason === 'similar');
     // only known goods: "Ravi Kumar" must stay a (new) person, not Ravi + "kumar"
     if (parts.length >= 2 && !HONORIFICS.has(last.toLowerCase()) && isKnownItem(last)
-      && vague(matchCustomer(fields.customer_name, customers, saidAddress)) && !vague(matchCustomer(shorter, customers, saidAddress))) {
+      && vague(matchCustomer(fields.customer_name, customers)) && !vague(matchCustomer(shorter, customers))) {
       fields = { ...fields, customer_name: parts.slice(0, -1).join(' '), item: fields.item ? `${last} ${fields.item}` : last };
     }
   }
-  const m = resolveCustomer({ ...fields, customer_address: saidAddress }, customers);
+  const m = resolveCustomer(fields, customers, spokenPhone);
   let match: NamedCustomer | null = null;
   let candidates: NamedCustomer[] = [];
-  if (!fields.customer_name?.trim() && m.status !== 'matched') issues.push('CUSTOMER_MISSING');
+  if (!fields.customer_name?.trim() && !spokenPhone && m.status !== 'matched') issues.push('CUSTOMER_MISSING');
   else if (m.status === 'matched') match = m.customer;
   else if (m.status === 'uncertain') {
     candidates = m.candidates;
-    issues.push(m.reason === 'same_name' ? 'ADDRESS_NEEDED' : m.reason === 'address_differs' ? 'ADDRESS_DIFFERS' : 'CUSTOMER_UNCERTAIN');
+    issues.push(m.reason === 'same_name' ? 'PHONE_NEEDED' : m.reason === 'phone_differs' ? 'PHONE_DIFFERS' : 'CUSTOMER_UNCERTAIN');
   } else issues.push('CUSTOMER_NOT_FOUND');
 
   // --- "paid half of it": keep the fraction only if those words really are in the speech ---
@@ -196,7 +173,7 @@ export function buildDraft(args: {
     amountText,
     amountOptions: scan.amounts.map((a) => ({ paise: a.paise, text: a.text })),
     item: fields.item?.trim() || null,
-    customer: { spokenName: fields.customer_name?.trim() || null, spokenAddress, match, candidates },
+    customer: { spokenName: fields.customer_name?.trim() || null, spokenPhone, match, candidates },
     portion,
     appliesTo: null,
     appliesOptions: [],
@@ -211,34 +188,22 @@ export function buildDraft(args: {
 }
 
 /**
- * Who is this about? The AI's pick (customer_id) is a suggestion that must survive our own checks:
- * it must exist, and if other customers share the name, an address must have been said and must not
- * contradict the saved one. Without AI (or when the AI says nothing), the offline matcher decides.
+ * Who is this about? A spoken mobile number settles it (one number = one customer). Otherwise the AI's pick
+ * (customer_id) is a suggestion that must survive our own checks: it must exist, and if other customers share
+ * the name, the shopkeeper must say which (their number) or tap. Without AI, the offline matcher decides.
  */
-export function resolveCustomer(fields: ExtractedFields, customers: NamedCustomer[]): NameMatch {
+export function resolveCustomer(fields: ExtractedFields, customers: NamedCustomer[], spokenPhone: string | null = null): NameMatch {
+  if (spokenPhone) return matchCustomer(fields.customer_name, customers, spokenPhone);
   const byId = new Map(customers.map((c) => [c.id, c]));
-  const spokenAddress = fields.customer_address?.trim() || null;
   const chosen = fields.customer_id != null ? byId.get(fields.customer_id) : undefined;
   if (chosen) {
     const sound = nameSoundKey(chosen.name);
     const siblings = customers.filter((c) => c.id !== chosen.id && nameSoundKey(c.name) === sound);
-    const verdict = spokenAddress && chosen.address ? compareAddresses(spokenAddress, chosen.address) : null;
-    if (siblings.length && !spokenAddress) return { status: 'uncertain', candidates: [chosen, ...siblings], reason: 'same_name' };
-    // Same name, and the spoken address fits more than one of them ("Gandhi street" for 12 and 14 Gandhi street): ask.
-    if (siblings.length && spokenAddress) {
-      const fits = [chosen, ...siblings].filter((c) => compareAddresses(spokenAddress, c.address) === 'same');
-      if (fits.length > 1) return { status: 'uncertain', candidates: fits, reason: 'same_name' };
-      if (fits.length === 1 && fits[0]!.id !== chosen.id) return { status: 'uncertain', candidates: [chosen, ...siblings], reason: 'same_name' };
-    }
-    if (verdict === 'different') {
-      return siblings.length
-        ? { status: 'uncertain', candidates: [chosen, ...siblings], reason: 'same_name' }
-        : { status: 'uncertain', candidates: [chosen], reason: 'address_differs' };
-    }
+    if (siblings.length) return { status: 'uncertain', candidates: [chosen, ...siblings], reason: 'same_name' };
     return { status: 'matched', customer: chosen };
   }
   const aiCandidates = (fields.candidate_ids ?? []).map((id) => byId.get(id)).filter((c): c is NamedCustomer => !!c);
-  const offline = matchCustomer(fields.customer_name, customers, spokenAddress);
+  const offline = matchCustomer(fields.customer_name, customers);
   if (offline.status !== 'not_found' || !aiCandidates.length) return offline;
   const sameName = new Set(aiCandidates.map((c) => nameSoundKey(c.name))).size === 1 && aiCandidates.length > 1;
   return { status: 'uncertain', candidates: aiCandidates.slice(0, 6), reason: sameName ? 'same_name' : 'similar' };

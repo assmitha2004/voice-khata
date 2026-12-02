@@ -70,8 +70,8 @@ test('API answers each question from the ledger', async () => {
   const ask = async (tok: string, transcript: string) => (await call(tok, 'POST', '/api/drafts', { transcript })).answer;
   try {
     const tok = (await call(null, 'POST', '/api/shops', { name: 'S' })).token;
-    const ravi = (await call(tok, 'POST', '/api/customers', { name: 'Ravi anna', address: '12, Gandhi street', phone: '9876543210' })).customer;
-    const lak = (await call(tok, 'POST', '/api/customers', { name: 'Lakshmi akka', address: '3, Market road', phone: '9876543210' })).customer;
+    const ravi = (await call(tok, 'POST', '/api/customers', { name: 'Ravi anna', phone: '9876500015' })).customer;
+    const lak = (await call(tok, 'POST', '/api/customers', { name: 'Lakshmi akka', phone: '9876500016' })).customer;
     await entry(tok, ravi.id, 'credit', 30000, 'arisi');
     await entry(tok, ravi.id, 'credit', 5000, 'paal');
     await entry(tok, ravi.id, 'payment', 10000);

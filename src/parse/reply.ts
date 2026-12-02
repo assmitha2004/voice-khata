@@ -309,11 +309,11 @@ export function planPeriod(name: string, period: string, takenPaise: number, pai
 }
 
 /** "Who owes the most?" */
-export function planTopDebtors(top: Array<{ name: string; address?: string | null; balance_paise: number }>, count: number, totalPaise: number, lang: Lang): ReplyPlan | null {
+export function planTopDebtors(top: Array<{ name: string; phone?: string | null; balance_paise: number }>, count: number, totalPaise: number, lang: Lang): ReplyPlan | null {
   if (!top.length) return null;
-  // Two people with the same name: say whose house ("Ravi anna (12, Gandhi street)").
-  const label = (d: { name: string; address?: string | null }) =>
-    top.filter((x) => x.name.toLowerCase() === d.name.toLowerCase()).length > 1 && d.address ? `${d.name} (${d.address})` : d.name;
+  // Two people with the same name: say whose number ("Ravi anna (…3210)").
+  const label = (d: { name: string; phone?: string | null }) =>
+    top.filter((x) => x.name.toLowerCase() === d.name.toLowerCase()).length > 1 && d.phone ? `${d.name} (…${d.phone.slice(-4)})` : d.name;
   const f: Facts = {
     count: text(String(count), 'how many customers owe money'),
     total: money(totalPaise, lang, 'total owed by all customers'),

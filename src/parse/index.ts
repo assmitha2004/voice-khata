@@ -5,9 +5,9 @@ import { claudeExtract, type ExtractUsage } from './claude.ts';
 import { localExtract, type LocalModel } from './local.ts';
 import type { NamedCustomer } from './names.ts';
 import type { ExtractedFields } from './fields.ts';
-import { moneyScan } from './address.ts';
+import { moneyScan } from './phone.ts';
 
-function isHouseNumberQuote(text: string, quote: string): boolean {
+function isNotMoneyQuote(text: string, quote: string): boolean {
   const i = text.indexOf(quote.trim());
   if (i < 0) return false;
   const j = i + quote.trim().length;
@@ -78,14 +78,12 @@ function fillGaps(ai: ExtractedFields, text: string): ExtractedFields {
   const r = ruleExtract(text);
   if (r.intent !== 'entry') return ai;
   const out = { ...ai };
-  // The AI took the house number for the amount ("12 Gandhi street Ravi 200"): use the money the rules found.
-  if (out.amount_text && isHouseNumberQuote(text, out.amount_text)) out.amount_text = null;
+  // The AI took a mobile number (or "2nd") for the amount: use the money the rules found.
+  if (out.amount_text && isNotMoneyQuote(text, out.amount_text)) out.amount_text = null;
   if (!out.amount_text && r.amount_text) {
     out.amount_text = r.amount_text;
     if (out.item) { const rest = out.item.replace(r.amount_text, '').replace(/\s+/g, ' ').trim(); out.item = rest || null; }
   }
-  // The AI's address without the house number the rules heard: the rules' fuller one.
-  if (r.customer_address && (!out.customer_address || (/\d/.test(r.customer_address) && !/\d/.test(out.customer_address)))) out.customer_address = r.customer_address;
   if (!out.portion_text && r.portion_text && out.kind === 'payment') out.portion_text = r.portion_text;
   if (!out.whole_balance && r.whole_balance) { out.whole_balance = true; out.kind = 'payment'; }
   return out;

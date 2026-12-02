@@ -55,7 +55,7 @@ const json = (tok: string | null, body?: unknown) => ({
 });
 async function shopWithCustomers(...names: string[]) {
   const tok = ((await (await fetch(A + '/api/shops', json(null, { name: 'S' }))).json()) as any).token as string;
-  for (const name of names) await fetch(A + '/api/customers', json(tok, { name, address: '1, Test street', phone: '9876543210' }));
+  for (const [i, name] of names.entries()) await fetch(A + '/api/customers', json(tok, { name, phone: `98765000${String(i).padStart(2, '0')}` }));
   return tok;
 }
 const wav = () => encodeWav(new Float32Array(16000).map((_, i) => Math.sin(i / 10) * 0.3), 16000);

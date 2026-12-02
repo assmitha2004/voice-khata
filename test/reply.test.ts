@@ -122,7 +122,7 @@ const call = (tok: string | null, method: string, path: string, body?: unknown) 
 test('POST /api/replies: AI words + ledger numbers; a bad reply falls back', async () => {
   const tok = (await call(null, 'POST', '/api/shops', { name: 'S' })).body.token;
   assert.equal((await call(tok, 'GET', '/api/shop')).body.features.smartReplies, true);
-  const c = (await call(tok, 'POST', '/api/customers', { name: 'Ravi anna', address: '1, Test street', phone: '9876543210' })).body.customer;
+  const c = (await call(tok, 'POST', '/api/customers', { name: 'Ravi anna', phone: '9876500001' })).body.customer;
   await call(tok, 'POST', '/api/entries', { customerId: c.id, kind: 'credit', amountPaise: 50000, note: 'arisi', source: 'manual', idempotencyKey: 'reply-test-key-0001' });
   await call(tok, 'POST', '/api/entries', { customerId: c.id, kind: 'payment', amountPaise: 20000, source: 'manual', idempotencyKey: 'reply-test-key-0002' });
 

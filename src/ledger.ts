@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { transaction, type DB } from './db.ts';
 import { assertEntryPaise } from './money.ts';
-import { nameKey, nameSoundKey, addressKey, compareAddresses } from './parse/phonetic.ts';
+import { nameKey } from './parse/phonetic.ts';
+import { mobileNumber } from './parse/phone.ts';
 
 export { nameKey } from './parse/phonetic.ts';
 
@@ -10,7 +11,7 @@ export type EntrySource = 'voice' | 'manual';
 
 export interface Shop { id: number; name: string; upi_vpa: string | null; created_at: string }
 export interface Customer {
-  id: number; shop_id: number; name: string; address: string | null; phone: string | null; share_token: string; created_at: string;
+  id: number; shop_id: number; name: string; phone: string | null; share_token: string; created_at: string;
 }
 export interface Entry {
   id: number; shop_id: number; customer_id: number; kind: EntryKind; amount_paise: number;
@@ -21,12 +22,12 @@ export interface Entry {
 }
 
 export type LedgerErrorCode =
-  | 'NOT_FOUND' | 'DUPLICATE_CUSTOMER' | 'ADDRESS_NEEDED' | 'IDEMPOTENCY_CONFLICT'
+  | 'NOT_FOUND' | 'PHONE_TAKEN' | 'PHONE_REQUIRED' | 'PHONE_INVALID' | 'IDEMPOTENCY_CONFLICT'
   | 'ALREADY_REVERSED' | 'INVALID_INPUT';
 
 export class LedgerError extends Error {
   readonly code: LedgerErrorCode;
-  /** DUPLICATE_CUSTOMER / ADDRESS_NEEDED: the customer(s) already there. */
+  /** PHONE_TAKEN: the customer who already has that number. */
   readonly customerIds: number[];
   constructor(code: LedgerErrorCode, message: string, customerIds: number[] = []) {
     super(message); this.code = code; this.customerIds = customerIds;
@@ -56,69 +57,46 @@ export function getShop(db: DB, shopId: number): Shop | undefined {
 
 const clean = (v: string | null | undefined) => v?.normalize('NFC').trim().replace(/\s+/g, ' ') || null;
 
-/**
- * Who in this shop is already "the same person" as name + address?
- * Same-sounding name (either script) and, when addresses are given, the same place.
- * Two customers may share a name only if their addresses tell them apart.
- */
-function sameNameClash(db: DB, shopId: number, name: string, address: string | null, exceptId?: number): LedgerError | null {
-  const key = nameSoundKey(name);
-  const others = (db.prepare('SELECT * FROM customers WHERE shop_id = ?').all(shopId) as unknown as Customer[])
-    .filter((c) => c.id !== exceptId && nameSoundKey(c.name) === key);
-  if (!others.length) return null;
-  if (address) {
-    const same = others.filter((c) => c.address && compareAddresses(address, c.address) === 'same');
-    if (same.length) return new LedgerError('DUPLICATE_CUSTOMER', `"${name}" at "${address}" already exists`, same.map((c) => c.id));
-    const noAddr = others.filter((c) => !c.address);
-    // An existing same-name customer with no address could be this very person: the shopkeeper must say.
-    if (noAddr.length) return new LedgerError('ADDRESS_NEEDED', `"${noAddr[0]!.name}" has no address yet; add theirs first, or pick them`, noAddr.map((c) => c.id));
-    return null;
-  }
-  const noAddr = others.filter((c) => !c.address);
-  if (noAddr.length) return new LedgerError('DUPLICATE_CUSTOMER', `customer "${name}" already exists in this shop`, noAddr.map((c) => c.id));
-  return new LedgerError('ADDRESS_NEEDED', `there is already a "${others[0]!.name}"; give an address to tell them apart`, others.map((c) => c.id));
+/** A customer's mobile number, checked and saved as 10 digits. It is how customers are told apart. */
+function checkedPhone(raw: string | null | undefined): string {
+  if (!raw?.trim()) throw new LedgerError('PHONE_REQUIRED', 'a mobile number is required: it tells customers apart');
+  const phone = mobileNumber(raw);
+  if (!phone) throw new LedgerError('PHONE_INVALID', `not a 10-digit mobile number: ${raw}`);
+  return phone;
 }
 
-export function addCustomer(db: DB, shopId: number, input: { name: string; phone?: string | null; address?: string | null }): Customer {
+function phoneOwner(db: DB, shopId: number, phone: string): Customer | undefined {
+  return db.prepare('SELECT * FROM customers WHERE shop_id = ? AND phone = ?').get(shopId, phone) as Customer | undefined;
+}
+
+function takenError(owner: Customer, phone: string): LedgerError {
+  return new LedgerError('PHONE_TAKEN', `${phone} is already ${owner.name}'s number`, [owner.id]);
+}
+
+/** A new customer. The mobile number is required and unique in the shop; two people may share a name. */
+export function addCustomer(db: DB, shopId: number, input: { name: string; phone?: string | null }): Customer {
   const name = clean(input.name);
   if (!name) throw new LedgerError('INVALID_INPUT', 'customer name is required');
   if (!getShop(db, shopId)) throw new LedgerError('NOT_FOUND', `shop ${shopId} not found`);
-  const phone = input.phone?.replace(/[\s-]/g, '') || null;
-  if (phone && !/^\+?\d{10,13}$/.test(phone)) throw new LedgerError('INVALID_INPUT', `invalid phone: ${phone}`);
-  const address = clean(input.address);
+  const phone = checkedPhone(input.phone);
   return transaction(db, () => {
-    const clash = sameNameClash(db, shopId, name, address);
-    if (clash) throw clash;
-    try {
-      return db
-        .prepare('INSERT INTO customers (shop_id, name, name_key, address, address_key, phone, share_token) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *')
-        .get(shopId, name, nameKey(name), address, addressKey(address), phone, newShareToken()) as unknown as Customer;
-    } catch (err) {
-      if (isUniqueViolation(err, 'customers.shop_id')) throw new LedgerError('DUPLICATE_CUSTOMER', `customer "${name}" already exists in this shop`);
-      throw err;
-    }
+    const owner = phoneOwner(db, shopId, phone);
+    if (owner) throw takenError(owner, phone);
+    return db
+      .prepare('INSERT INTO customers (shop_id, name, name_key, phone, share_token) VALUES (?, ?, ?, ?, ?) RETURNING *')
+      .get(shopId, name, nameKey(name), phone, newShareToken()) as unknown as Customer;
   });
 }
 
-/** Add or change a customer's address / phone (names stay as first saved). */
-export function updateCustomer(db: DB, shopId: number, customerId: number, input: { phone?: string | null; address?: string | null }): Customer {
+/** Change a customer's mobile number (names stay as first saved). */
+export function updateCustomer(db: DB, shopId: number, customerId: number, input: { phone?: string | null }): Customer {
   return transaction(db, () => {
     const c = getCustomer(db, shopId, customerId);
     if (!c) throw new LedgerError('NOT_FOUND', `customer ${customerId} not found`);
-    const address = input.address === undefined ? c.address : clean(input.address);
-    const phone = input.phone === undefined ? c.phone : (input.phone?.replace(/[\s-]/g, '') || null);
-    if (phone && !/^\+?\d{10,13}$/.test(phone)) throw new LedgerError('INVALID_INPUT', `invalid phone: ${phone}`);
-    if (address !== c.address) {
-      const clash = sameNameClash(db, shopId, c.name, address, c.id);
-      if (clash && clash.code === 'DUPLICATE_CUSTOMER') throw clash;
-    }
-    try {
-      return db.prepare('UPDATE customers SET address = ?, address_key = ?, phone = ? WHERE id = ? RETURNING *')
-        .get(address, addressKey(address), phone, c.id) as unknown as Customer;
-    } catch (err) {
-      if (isUniqueViolation(err, 'customers.shop_id')) throw new LedgerError('DUPLICATE_CUSTOMER', `another "${c.name}" already has this address`);
-      throw err;
-    }
+    const phone = checkedPhone(input.phone);
+    const owner = phoneOwner(db, shopId, phone);
+    if (owner && owner.id !== c.id) throw takenError(owner, phone);
+    return db.prepare('UPDATE customers SET phone = ? WHERE id = ? RETURNING *').get(phone, c.id) as unknown as Customer;
   });
 }
 
@@ -336,7 +314,7 @@ export function getBill(db: DB, shopId: number, customerId: number): Bill {
 export interface StatementLine extends Entry { delta_paise: number; running_balance_paise: number; reversed: boolean }
 export interface Statement {
   shop: { name: string; upi_vpa: string | null };
-  customer: { name: string; address: string | null };
+  customer: { name: string };
   balance_paise: number;
   entries: StatementLine[]; // newest first
 }
@@ -344,9 +322,9 @@ export interface Statement {
 /** Everything the customer's private link shows. Looked up only by the unguessable token. */
 export function getStatementByToken(db: DB, shareToken: string): Statement | undefined {
   const c = db.prepare(`
-    SELECT c.id, c.name, c.address, s.name AS shop_name, s.upi_vpa
+    SELECT c.id, c.name, s.name AS shop_name, s.upi_vpa
     FROM customers c JOIN shops s ON s.id = c.shop_id WHERE c.share_token = ?
-  `).get(shareToken) as { id: number; name: string; address: string | null; shop_name: string; upi_vpa: string | null } | undefined;
+  `).get(shareToken) as { id: number; name: string; shop_name: string; upi_vpa: string | null } | undefined;
   if (!c) return undefined;
   const rows = db.prepare(`
     SELECT d.*, EXISTS (SELECT 1 FROM entries r WHERE r.reverses_entry_id = d.id) AS reversed
@@ -359,7 +337,7 @@ export function getStatementByToken(db: DB, shareToken: string): Statement | und
   });
   return {
     shop: { name: c.shop_name, upi_vpa: c.upi_vpa },
-    customer: { name: c.name, address: c.address },
+    customer: { name: c.name },
     balance_paise: running,
     entries: lines.reverse(),
   };
