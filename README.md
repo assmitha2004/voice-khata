@@ -1,88 +1,120 @@
-# Voice Khata 📒
+# Voice Khata
 
-**A voice-first credit notebook ("khata") for small shops.** The shopkeeper says *"Ravi anna ku 250, rice oil"* in Tamil, Tanglish or English, taps ✓, and it's saved. Each customer gets a link that shows their **live** balance with a **Pay by UPI** button. The shopkeeper can also ask *"Ravi paid pannitaana?"* and hear the answer, worked out from the database.
+A digital credit notebook (khata) for small shops. The shopkeeper speaks — *"Ravi anna ku 250, arisi"* — the app makes a draft entry, and one tap saves it. Each customer gets a private link with their balance, history and a Pay by UPI button.
 
-Most kirana shops, tea stalls and milk sellers in India still track credit in a paper notebook: pages get lost, entries are forgotten, and customers argue about what they owe. Existing apps are type-first, and many shopkeepers don't type comfortably. Voice Khata is **voice-first, in Tamil and Tanglish, and works offline**.
+## Correctness rules
+- Money is stored as **integer paise** (enforced by SQLite `STRICT` tables).
+- Entries are **append-only** (UPDATE/DELETE blocked by triggers). Mistakes are fixed by a *reversal* that stays visible.
+- **No double-saves**: every draft carries an idempotency key; the same key never saves twice.
+- **The AI never decides numbers**: it only quotes the words it heard (`amount_text`); our code converts them to paise and rejects anything not in the speech.
 
-## Features
-
-- **Speak or type an entry.** Speech-to-text, then AI turns the words into a draft (customer, amount, credit or payment, items). Nothing is saved until the shopkeeper confirms.
-- **Ask questions by voice:** "Ravi balance evlo?", "Ravi paid pannitaana?", "yaar yaar pay pannala", "inniki evlo collect aachu", "10 naal mela pending yaar". Answers are spoken back in Tamil or English.
-- **Customer link:** live balance and history, Pay by UPI, play the voice note or see the bill photo behind each entry, and an **"I've paid"** button the shop confirms.
-- **Reminders:** a list of customers whose dues are older than N days, each with a polite WhatsApp message ready to send.
-- **Proof:** the voice clip and an optional bill photo are attached to each entry, and deleted automatically after the account is settled.
-- **Works offline:** entries made without network wait on the phone and sync later, never twice. Installable as an app (PWA).
-- **Live:** every phone and every open customer link updates the moment something changes (Socket.IO).
-
-## How the parts fit
-
-```
-Shopkeeper speaks ─▶ phone's own speech recognition (free, ta-IN / en-IN) ─▶ /api/assistant/text
-              └─ (browser without it) record clip ─▶ /api/assistant/voice
-                     ├─ clip saved as proof (media)
-                     └─ speech-to-text: Sarvam Saaras (optional) ─▶ Groq Whisper (free)
-Text ─▶ understand: Groq Llama → JSON, checked with zod ─(fails)─▶ built-in rules
-                          ├─ entry  → draft → shopkeeper taps ✓ → POST /api/entries (ledger)
-                          └─ question → one fixed SQL query → answer (EN + TA), spoken aloud
-Ledger write ─▶ Socket.IO "changed" ─▶ shop phones + that customer's open link refetch
-```
-
-**The AI never touches the database.** It only fills in a fixed JSON shape (`backend/src/modules/assistant/intent.ts`). Every fact in an answer comes from a parameterised SQL query (`answers.ts`), so a wrong or manipulated AI reply can't invent a balance.
-
-## How money is kept correct
-
-All money logic is in [`backend/src/modules/entries/ledger.ts`](backend/src/modules/entries/ledger.ts).
-
-- **Integer paise, never floats.** "₹250.50" is parsed from the string into `25050`.
-- **Append-only.** Entries are never edited or deleted. A mistake is fixed with a `REVERSAL` entry pointing at the original, and a `UNIQUE` constraint means an entry can only be cancelled once.
-- **Row locking.** Each write locks the customer row (`SELECT … FOR UPDATE`) in one transaction, inserts the entry and updates the cached balance.
-- **Idempotency keys.** Every action carries a unique key, and `UNIQUE (shop_id, idempotency_key)` makes retries, double taps and offline re-sends return the first entry. A customer's "I've paid" claim uses its own id as the key, so confirming twice records one payment.
-- **The database checks itself.** `CHECK` constraints reject an entry whose signed amount doesn't match its type.
-- **Tested under concurrency** against real PostgreSQL. 50 simultaneous writes leave the balance exactly equal to the sum of history. 20 simultaneous retries of one key create one entry. 3 simultaneous confirms of one claim create one payment.
-
-## Storage estimate
-
-| | Size | Per busy shop per year (100 entries/day) |
-|---|---|---|
-| Ledger entry (text row) | ~0.5 KB | ~18 MB |
-| Voice clip (4 s Opus at 24 kbps) | ~10 KB | ~365 MB before retention |
-| Bill photo (WebP, 1000 px, compressed on the phone) | ~100–200 KB | depends on use |
-
-Media is kept only while it is useful as proof. A background job, which takes a Postgres advisory lock so only one server runs it, deletes clips that were never confirmed after 1 day, and proof for settled accounts after 90 days. The money record is kept forever. Media sits behind a small storage module (`media.ts`), so it can move from Postgres to S3 or Cloudflare R2 without touching other code.
-
-## Why these AI providers
-
-The whole app runs on **free** AI: one Groq key (free plan) is all it needs.
-
-| Step | Choice | Why |
-|---|---|---|
-| Speech → text | **The phone's built-in recognition** (Web Speech API, Tamil or English) | Free, no key, good Tamil; the server only ever receives text |
-| Speech → text, fallback | **Groq Whisper** (free); optional **Sarvam Saaras** | For browsers without built-in recognition. Sarvam is the most accurate for Tanglish, but is paid per use after free credits, so it's optional |
-| Text → JSON | **Groq** (Llama) | Free plan, fast, doesn't train on customer data; validated with zod plus one corrective retry; writes Tamil-script names in English letters |
-| Fallback | Built-in rules + Tamil-script name matching | The app keeps working with no keys, when a provider is down, or when free limits run out |
-
-## Tech
-
-- **Backend:** Node.js, Express 5, TypeScript, PostgreSQL (plain SQL with `pg`), Socket.IO, Zod, JWT
-- **Frontend:** React 19, TypeScript, Vite, TanStack Query, MediaRecorder, Web Speech (spoken answers), service worker
-- **Tests:** 46 Vitest + Supertest tests against real PostgreSQL, with mocked AI providers and real sockets; GitHub Actions CI
-
-## Run locally
-
+## Run
 ```bash
-createdb khata && createdb khata_test     # PostgreSQL 14+
-cd backend && cp .env.example .env         # add GROQ_API_KEY (free) for AI reading (optional)
-npm install && npm run dev                 # API on :4000, applies SQL migrations
-npm test
-cd ../frontend && npm install && npm run dev   # app on :5173
+npm install
+npm test                 # all tests
+npm run typecheck
+npm start                # http://localhost:3000
+npm run parse -- "Lakshmi akka 500 kuduthaar"   # try the voice parser
 ```
+Environment: `PORT`, `DATABASE_PATH` (default `./khata.db`), `PUBLIC_URL` (for customer links), `ANTHROPIC_API_KEY` (optional — without it drafts use offline rules), `SARVAM_API_KEY` (optional — server speech-to-text, see below), `CLAUDE_MODEL` (`claude-opus-5-5` default, or `claude-haiku-5-5`; compare them with `npm run compare-models`). Needs Node ≥ 22.18.
 
-Without AI keys, typing in the assistant still works using the built-in rules, and voice shows a clear "not switched on" message.
+## Shopkeeper app
+Open `http://localhost:3000` on a phone (Chrome on Android recommended). Tap the mic and speak in Tamil or English, or type. Check the draft card and tap **Confirm**.
+- Voice input uses the browser's speech recognition (`ta-IN` / `en-IN`). Browsers only allow the microphone on **HTTPS or localhost**, so on a phone you need the deployed HTTPS site (or `adb reverse tcp:3000 tcp:3000` during development).
+- Confirmed entries survive a dropped connection: they wait on the phone and are re-sent with the same idempotency key, so they can't double-save.
+- Files live in `public/` (plain ES modules, no build step).
 
-## Deploy (Render, free)
+## What the shopkeeper can say
+| Say (Tamil, Tanglish or English) | What happens |
+|---|---|
+| *Ravi anna ku 250 arisi* | Draft credit ₹250 for Ravi anna, item rice. One tap to save. |
+| *Gandhi street Ravi anna ku 250* | Same, and the address picks the right Ravi when there are two. Without it the card asks "Which Ravi anna?" — say or type the address, or tap. Addresses match however they're said: *காந்தி தெரு* = *Gandhi st* = *near Gandhi street*. |
+| *Ravi anna 200 kuduthaar* | Payment ₹200. |
+| *Ravi anna arisi ku paadhi kuduthaar* | Payment of **half** the rice entry (₹500 rice → ₹250), linked to it, with the note *அரிசி ₹500-க்கு பாதி கொடுத்தார்*. Also *mukkaal* (¾), *kaal* (¼), *muzhusa* (all that's left). |
+| *Ravi anna kanakku settle pannitaar* / *full ah kuduthaar* / *முழு பாக்கியும் கொடுத்தார்* / *baaki vekkaama kuduthaar* / *paid in full* | Payment of his **whole balance**, read from the ledger. The card shows and can read the bill it clears; after saving, a "fully paid ✓" receipt to hear or send. Negated forms (*full ah kudukala*, *innum baaki irukku*) are not full. "Full" for one item (*paal ku muzhusa*) pays just that item. Word list: `src/parse/settle.ts`. |
+| *Ravi anna evlo tharanum?* / *Ravi paid ah?* | Answer card: what they owe and **why** — every open item, part payments, notes. 🔊 reads it aloud (or turn on "read answers aloud" in Settings). |
+| *Ravi anna bill anuppu* | The bill: items since the account was last settled, payments, total to pay. **Send bill** shares it on WhatsApp with the pay link. |
 
-1. On render.com: **New → Blueprint →** pick this repo. `render.yaml` creates the web service and a Postgres database.
-2. In the service's **Environment**, add `GROQ_API_KEY` (free at console.groq.com/keys). `SARVAM_API_KEY` is optional.
-3. Open the URL Render gives you. The same service serves the app and the API.
+More questions (the AI or the offline rules pick one from this menu; the numbers come from the ledger):
 
-Note: Render's free Postgres expires after a period. For a long-lived demo, use a free Neon database and set `DATABASE_URL` to it.
+| Say | Answer |
+|---|---|
+| *Ravi kadaisiya eppo kuduthaaru?* | Last payment: date and amount, and what is still owed |
+| *Ravi kadaisiya eppo paal vaanginaaru?* | Last purchase of that item (milk = paal = பால்) |
+| *Indha maasam Ravi evlo vaanginaaru?* | Taken and paid today / yesterday / this week / this month |
+| *Yaaru romba baaki?* | Who owes the most, and the shop's total dues |
+| *Inniku evlo vasool?* | Money received today (or yesterday, this week, this month), with each payment |
+
+**Every customer needs a house number, a street and a mobile number** ("12, Gandhi street", "98765 43210"; the number is used to send the bill on WhatsApp), so two people with the same name are never mixed up: same street and different house = different people; if only the street is said and two of them live on it, the app asks for the house number. A house number said in a sentence ("12 Gandhi street Ravi anna 200 kuduthaar", "number 12", "காந்தி தெரு 12-ல") is never taken as the amount. A payment for an item ("Ravi paal ku 50 kuduthaar") is taken off that item, and the app replies *"முடிஞ்சது! பால் ₹50 முழுசா கட்டியாச்சு. ரவி அண்ணா மொத்தம் இன்னும் ₹260 தரணும்."*
+
+Safety: the same customer + amount saved in the last 15 minutes shows a "said twice?" warning (the button becomes *Save again*). Names match across scripts (ரவி = Ravi), but the app never picks between two people with the same name on its own. Two customers can share a name only with different addresses.
+
+**Understanding varied speech needs an AI model.** Two choices, set in `.env`:
+- **Free, on your own machine:** `OLLAMA_MODEL=gemma4:e4b` with [Ollama](https://ollama.com) running (`ollama serve`; `ollama pull gemma4:e4b` once, 6.6 GB). About 12 s per sentence on an ordinary CPU; nothing leaves the machine. `OLLAMA_URL` defaults to `http://127.0.0.1:11434`.
+- **Claude** (paid, faster, best with unusual phrasing): `ANTHROPIC_API_KEY=...`. Used instead of the local model when set.
+
+Either way the AI only suggests; the same checks run on its output, and gaps it leaves (an amount it missed) are filled from the speech by the offline rules. With neither, the offline rules handle the common sentence shapes above.
+
+**Smart replies.** With an AI model set up, answers to questions (*evlo tharanum?*, *bill anuppu*) are also worded by the AI, e.g. *"ரவி அண்ணா ₹310 தரணும். அரிசிக்கு ₹250 கொடுத்தாரு, பால் ₹60 இன்னும் பாக்கி."* The AI never sees or writes a number: it gets labels (`{balance}`, `{item1}`, `{pay1_amount}`…) and the account line by line, writes the sentence with labels, and `src/parse/reply.ts` fills in the ledger's values. The reply is thrown away (the fixed reply stays) if it has a digit, a number word, a currency word, an unknown label, says "only", ties a payment to the wrong item, or leaves out the balance. The fixed reply shows at once; the AI's replaces it when ready (✨). Replies are spoken when the mic was used, or always with *Read answers aloud* in Settings.
+
+## Speech-to-text with Sarvam AI (recommended)
+By default the browser turns speech into text. For better Tamil, the server can use **Sarvam AI** (`saaras:v4`), a speech-to-text API built for Indian languages:
+
+1. Create an account at [dashboard.sarvam.ai](https://dashboard.sarvam.ai) and copy an API key. New accounts get ₹100 free credit; after that it is about ₹0.49 per audio minute (pay as you go, excluding GST, billed per second).
+2. Put the key in a `.env` file in the project folder (copy `.env.example`; `.env` is git-ignored):
+   ```
+   SARVAM_API_KEY=sk_...
+   ```
+   then run `npm start`. (Or set it inline: `SARVAM_API_KEY=sk_... npm start`.)
+The app then records 16 kHz WAV in the browser (any browser, not just Chrome) and sends it to `POST /api/transcribe`, which passes it to Sarvam with `language_code=ta-IN`. The shop's customer names are sent as *key terms* so Sarvam spells them right. Audio is never stored or logged by us (it does go to Sarvam's servers). Recordings are capped at 30 s.
+
+Options:
+- `SARVAM_MODE`: `codemix` (default: Tamil words in Tamil script, English words in English, numbers as digits, e.g. "Ravi அண்ணாக்கு 250"), `transcribe` (all Tamil script), or `translit` (all Latin letters, e.g. "Ravi annaku 250").
+- `SARVAM_MODEL`: default `saaras:v4`.
+
+If Sarvam is unreachable, the key is wrong or the credit runs out, the phone falls back to the browser's recognition or typing, and the server log says why (with Sarvam's `request_id`, never the key).
+
+### Alternative: IndicConformer on your own server
+AI4Bharat's **IndicConformer** (open-source, MIT) runs locally on CPU instead (used only when `SARVAM_API_KEY` is not set):
+
+1. The model is gated: sign in at huggingface.co, open `ai4bharat/indic-conformer-600m-multilingual` and accept its terms, then create a read token.
+2. One-time setup (about 1 GB of Python packages; the model downloads on first start):
+   ```
+   python3 -m venv stt/.venv
+   stt/.venv/bin/pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+   stt/.venv/bin/pip install -r stt/requirements.txt
+   ```
+3. Run both servers:
+   ```
+   HF_TOKEN=hf_... stt/.venv/bin/python stt/server.py      # listens on 127.0.0.1:8765
+   STT_URL=http://127.0.0.1:8765 npm start
+   ```
+Output is all Tamil script. `STT_DECODER=ctc` is faster, `rnnt` (default) more accurate.
+
+## API
+Shop endpoints need `Authorization: Bearer <token>` (the token is returned once at signup). Bodies are JSON; unknown fields are rejected. Errors: `{ "error": { "code", "message" } }`.
+
+| Method | Path | What it does |
+|---|---|---|
+| POST | `/api/shops` | Sign up `{name, upiVpa?}` → `{shop, token}` |
+| GET | `/api/shop` | Current shop |
+| GET | `/api/customers` | Customers with balances, highest due first |
+| POST | `/api/customers` | Add `{name, address?, phone?}` → includes `shareUrl`. 409 `DUPLICATE_CUSTOMER` / `ADDRESS_NEEDED` with `customerIds` when the same name exists |
+| PATCH | `/api/customers/:id` | Change `{address?, phone?}` |
+| POST | `/api/customers/pick` | "Which Ravi?" `{candidateIds, address}` → `{status: matched|uncertain|none, …}` |
+| GET | `/api/customers/:id` | Customer + full history with running balance |
+| GET | `/api/customers/:id/bill` | Open bill: lines since last settled, part payments, total |
+| GET | `/api/customers/:id/recent` | Credits a payment could be towards + entries from the last 15 min |
+| POST | `/api/transcribe` | WAV audio (16 kHz mono, ≤ 30 s) → `{transcript}` via Sarvam (or IndicConformer); 503 if neither is set up |
+| POST | `/api/drafts` | `{transcript}` → `{draft}` for an entry (with `appliesTo`, `portion`, `repeatOf`), or `{answer}` (`mode: question|bill`) with each account's bill — read from the ledger, never from the AI. Saves nothing |
+| POST | `/api/entries` | Confirm `{customerId, kind, amountPaise, note?, source, transcript?, idempotencyKey, appliesToEntryId?}` → 201 new / 200 duplicate |
+| POST | `/api/entries/:id/reverse` | `{idempotencyKey, note?}` → reversal entry |
+| GET | `/api/public/:shareToken` | Customer's page data: balance, history, `upiLink` (no login) |
+
+## Layout
+- `src/money.ts` — paise parsing/formatting
+- `src/db.ts` — schema, migrations, DB-level rules
+- `src/ledger.ts` — shops, customers, entries, reversals, statements
+- `src/parse/` — speech → draft (number scanner, name matcher, rules + Claude extractors)
+- `src/auth.ts`, `src/upi.ts`, `src/server/` — HTTP API + serves `public/`
+- `public/` — shopkeeper app (`app.js`, `i18n.js` English/Tamil text, `lib.js` money helpers)

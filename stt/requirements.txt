@@ -1,0 +1,8 @@
+# Install PyTorch first (CPU build):
+#   stt/.venv/bin/pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+# Versions verified on 2026-12-01: torch 2.15.0+cpu, torchaudio 2.11.1+cpu
+transformers==5.24.1
+huggingface_hub==2.5.0
+onnx==1.20.1
+onnxruntime==1.20.1
+numpy==2.4.6

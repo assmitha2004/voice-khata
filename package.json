@@ -1,0 +1,24 @@
+{
+  "name": "voice-khata",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc -p .",
+    "parse": "node --disable-warning=ExperimentalWarning scripts/try-parse.ts",
+    "compare-models": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/compare-models.ts",
+    "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/server/main.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.15.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}

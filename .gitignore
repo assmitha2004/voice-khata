@@ -1,5 +1,7 @@
 node_modules/
-dist/
+*.db
+*.db-wal
+*.db-shm
 .env
-*.log
-.DS_Store
+stt/.venv/
+__pycache__/

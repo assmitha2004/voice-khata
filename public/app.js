@@ -1,0 +1,1224 @@
+// Voice Khata — shopkeeper app. Plain ES modules, no framework, no build step.
+// All user/server text is inserted with textContent (via h()), never innerHTML.
+
+import { rupeesToPaise, paiseToInput, formatPaise, niceName, newKey, shortDate, portionPaise, spokenRupees } from './lib.js';
+import { makeT } from './i18n.js';
+import { startRecording } from './recorder.js';
+
+const LS = { token: 'vk.token', lang: 'vk.lang', queue: 'vk.queue', speak: 'vk.speak' };
+const state = {
+  token: localStorage.getItem(LS.token),
+  lang: localStorage.getItem(LS.lang) || (navigator.language?.startsWith('ta') ? 'ta' : 'en'),
+  shop: null,
+  customers: [],
+  detail: null,          // { customer, entries } for the open customer
+  queue: JSON.parse(localStorage.getItem(LS.queue) || '[]'), // confirmed entries waiting for network
+  listening: false, busy: false, live: '', micMsg: '',
+  serverSpeech: false,   // true: record audio and transcribe on our server (Sarvam or IndicConformer)
+  sheet: null,           // the draft being confirmed
+  speakAnswers: localStorage.getItem(LS.speak) === '1', // read answers aloud (shopkeeper's choice)
+};
+const t = makeT(() => state.lang);
+const $app = document.getElementById('app');
+/** Append children to the app, skipping null/false (native append would print "null"). */
+const mount = (...kids) => $app.append(...kids.filter((k) => k != null && k !== false));
+
+// ---------- tiny DOM helper ----------
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'value') el.value = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : String(kid));
+  }
+  return el;
+}
+
+// ---------- API ----------
+
+class NetError extends Error {}
+
+async function api(method, path, body) {
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: {
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(state.token ? { authorization: `Bearer ${state.token}` } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new NetError(t('offline'));
+  }
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const e = new Error(json.error?.message || res.statusText);
+    e.status = res.status;
+    e.code = json.error?.code;
+    e.customerIds = json.error?.customerIds;
+    throw e;
+  }
+  return json;
+}
+const retryable = (e) => e instanceof NetError || e.status >= 500;
+
+// ---------- data ----------
+
+async function refresh() {
+  if (!state.token) return render();
+  try {
+    const [s, c] = await Promise.all([api('GET', '/api/shop'), api('GET', '/api/customers')]);
+    state.shop = s.shop;
+    state.serverSpeech = !!s.features?.serverSpeech;
+    state.smartReplies = !!s.features?.smartReplies;
+    state.customers = c.customers;
+    const m = /^#\/c\/(\d+)$/.exec(location.hash);
+    state.detail = m ? await api('GET', `/api/customers/${m[1]}`) : null;
+  } catch (e) {
+    if (e.status === 401) return logout(false);
+    if (!(e instanceof NetError)) toast(t('error', { msg: e.message }));
+  }
+  render();
+}
+
+function saveQueue() { localStorage.setItem(LS.queue, JSON.stringify(state.queue)); }
+
+let flushing = false;
+async function flushQueue() {
+  if (flushing || !state.queue.length || !state.token) return;
+  flushing = true;
+  let changed = false;
+  try {
+    for (const item of [...state.queue]) {
+      const { customerName, ...body } = item;
+      try {
+        await api('POST', '/api/entries', body); // same idempotencyKey: safe to resend any number of times
+      } catch (e) {
+        if (retryable(e)) break;
+        toast(t('error', { msg: `${customerName} ${formatPaise(body.amountPaise)}: ${e.message}` }));
+      }
+      state.queue = state.queue.filter((q) => q.idempotencyKey !== item.idempotencyKey);
+      saveQueue();
+      changed = true;
+    }
+  } finally {
+    flushing = false;
+  }
+  if (changed) refresh();
+}
+
+// ---------- navigation ----------
+
+const go = (path) => { location.hash = '#' + path; };
+window.addEventListener('hashchange', () => { state.detail = null; render(); refresh(); });
+
+function render() {
+  document.documentElement.lang = state.lang;
+  $app.replaceChildren();
+  if (!state.token) return renderSetup();
+  const route = location.hash.slice(1) || '/';
+  const m = /^\/c\/(\d+)$/.exec(route);
+  if (m) renderCustomer(Number(m[1]));
+  else if (route === '/settings') renderSettings();
+  else renderHome();
+  if (route !== '/settings') renderDock();
+}
+
+function header(title, back = false) {
+  return h('header', { class: 'top' },
+    back && h('button', { class: 'icon-btn', 'aria-label': t('back'), onclick: () => history.length > 1 ? history.back() : go('/') }, '←'),
+    h('h1', {}, title),
+    h('button', { class: 'chip-btn', onclick: toggleLang }, t('language')),
+    state.token && !back && h('button', { class: 'icon-btn', 'aria-label': t('settings'), onclick: () => go('/settings') }, '⚙'));
+}
+
+function toggleLang() {
+  state.lang = state.lang === 'ta' ? 'en' : 'ta';
+  localStorage.setItem(LS.lang, state.lang);
+  render();
+  if (state.sheet) renderSheet();
+}
+
+function balanceAmt(p) {
+  if (p === 0) return h('span', { class: 'amt zero' }, t('settled'));
+  return h('span', { class: 'amt ' + (p > 0 ? 'due' : 'paid') }, formatPaise(Math.abs(p)) + (p < 0 ? ` ${t('advance')}` : ''));
+}
+
+function pendingBanner() {
+  return state.queue.length ? h('div', { class: 'pending' }, t('pending', { n: state.queue.length })) : null;
+}
+
+// ---------- screens ----------
+
+function renderHome() {
+  const total = state.customers.reduce((a, c) => a + Math.max(0, c.balancePaise), 0);
+  mount(
+    header(state.shop?.name ?? 'Voice Khata'),
+    h('div', { class: 'summary' }, h('div', { class: 'label' }, t('totalDue')), h('div', { class: 'big' }, formatPaise(total))),
+    pendingBanner(),
+    h('h2', {}, t('customers')),
+    state.customers.length
+      ? h('ul', { class: 'list' }, state.customers.map((c) => h('li', {},
+          h('button', { class: 'row', onclick: () => go(`/c/${c.id}`) },
+            h('span', { class: 'name' }, c.name,
+              (c.address || c.lastEntryAt) && h('span', { class: 'sub' }, [c.address, c.lastEntryAt && shortDate(c.lastEntryAt, state.lang)].filter(Boolean).join(' · '))),
+            balanceAmt(c.balancePaise)))))
+      : h('p', { class: 'empty' }, t('noCustomers')),
+  );
+}
+
+function renderCustomer(id) {
+  const d = state.detail;
+  if (!d || d.customer.id !== id) { mount(header('…', true)); return; }
+  const c = d.customer;
+  const byId = new Map(d.entries.map((e) => [e.id, e]));
+  const delta = (e) => {
+    if (e.kind === 'credit') return e.amountPaise;
+    if (e.kind === 'payment') return -e.amountPaise;
+    return byId.get(e.reversesEntryId)?.kind === 'payment' ? e.amountPaise : -e.amountPaise;
+  };
+  mount(
+    header(c.name, true),
+    h('div', { class: 'addr' }, c.address ? '📍 ' + c.address : '',
+      h('button', { class: 'link-btn', onclick: () => editAddress(c) }, c.address ? t('editAddress') : t('addAddress'))),
+    h('div', { class: 'addr' }, c.phone ? h('a', { href: 'tel:' + c.phone }, '📞 ' + c.phone.replace(/^(\d{5})(\d{5})$/, '$1 $2')) : '',
+      h('button', { class: 'link-btn', onclick: () => editPhone(c) }, c.phone ? t('editPhone') : t('addPhone'))),
+    h('div', { class: 'summary' }, h('div', { class: 'label' }, t('balance')), h('div', { class: 'big' }, formatPaise(c.balancePaise))),
+    pendingBanner(),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn credit grow', onclick: () => openManual(c, 'credit') }, t('addCredit')),
+      h('button', { class: 'btn payment grow', onclick: () => openManual(c, 'payment') }, t('addPayment'))),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn grow', onclick: () => openCustomerBill(c) }, '🧾 ', t('sendBill')),
+      h('button', { class: 'btn grow', onclick: () => shareCustomer(c) }, '↗ ', t('share'))),
+    h('h2', {}, t('history')),
+    d.entries.length
+      ? h('ul', { class: 'list' }, d.entries.map((e) => {
+          const dlt = delta(e);
+          const label = e.kind === 'reversal' ? t('correction') : t(e.kind);
+          return h('li', { class: 'entry' + (e.reversed ? ' struck' : '') },
+            h('span', { class: 'what' }, label, e.note ? ` · ${e.note}` : '',
+              e.appliesToEntryId && byId.get(e.appliesToEntryId) && !e.note ? ` · ${t('lineFor', { item: itemOr(byId.get(e.appliesToEntryId).note), amount: formatPaise(byId.get(e.appliesToEntryId).amountPaise) })}` : '',
+              e.reversed && h('span', { class: 'tag' }, t('corrected'))),
+            h('span', { class: 'amt ' + (dlt > 0 ? 'due' : 'paid') }, (dlt > 0 ? '+' : '−') + formatPaise(Math.abs(dlt))),
+            h('span', { class: 'when' }, shortDate(e.createdAt, state.lang)),
+            h('span', { class: 'run' }, `${t('balance')} ${formatPaise(e.runningBalancePaise)}`),
+            e.kind !== 'reversal' && !e.reversed && h('button', { class: 'link-btn', onclick: () => confirmUndo(e) }, t('undo')));
+        }))
+      : h('p', { class: 'empty' }, t('noEntries')),
+  );
+}
+
+function renderSettings() {
+  mount(
+    header(t('settings'), true),
+    h('div', { class: 'card' },
+      h('h2', {}, state.shop?.name ?? ''),
+      state.shop?.upiVpa && h('p', {}, `UPI: ${state.shop.upiVpa}`),
+      h('p', {}, t('yourKey')),
+      h('div', { class: 'key' }, state.token),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn', onclick: async (ev) => { await navigator.clipboard?.writeText(state.token); ev.target.textContent = t('copied'); } }, t('copy')))),
+    h('div', { class: 'card' },
+      h('label', { class: 'toggle' },
+        h('input', { type: 'checkbox', checked: state.speakAnswers || undefined, onchange: (ev) => {
+          state.speakAnswers = ev.target.checked;
+          localStorage.setItem(LS.speak, state.speakAnswers ? '1' : '0');
+        } }),
+        ' ', t('speakSetting'))),
+    h('div', { class: 'actions' }, h('button', { class: 'btn credit grow', onclick: () => logout(true) }, t('logout'))),
+  );
+}
+
+function renderSetup() {
+  const field = (label, input, hint) => h('div', { class: 'field' }, h('label', {}, label, input), hint && h('div', { class: 'hint' }, hint));
+  mount(
+    header('Voice Khata'),
+    h('form', {
+      class: 'card',
+      onsubmit: async (ev) => {
+        ev.preventDefault();
+        const f = ev.target.elements;
+        try {
+          const r = await api('POST', '/api/shops', { name: f.shop.value.trim(), upiVpa: f.upi.value.trim() || null });
+          login(r.token);
+        } catch (e) { toast(t('error', { msg: e.message })); }
+      },
+    },
+      h('h2', {}, t('setupTitle')),
+      field(t('shopName'), h('input', { name: 'shop', required: true, maxlength: 100, autocomplete: 'organization' })),
+      field(t('upiId'), h('input', { name: 'upi', maxlength: 100, autocapitalize: 'off', inputmode: 'email' }), t('upiHelp')),
+      h('button', { class: 'btn primary grow', type: 'submit' }, t('start'))),
+    h('details', { class: 'card' },
+      h('summary', {}, t('haveKey')),
+      h('form', {
+        onsubmit: async (ev) => {
+          ev.preventDefault();
+          const v = ev.target.elements.key.value.trim();
+          state.token = v;
+          try { await api('GET', '/api/shop'); login(v); }
+          catch (e) { state.token = null; toast(t('error', { msg: e.message })); }
+        },
+      },
+        field(t('shopKey'), h('input', { name: 'key', required: true, autocapitalize: 'off', autocomplete: 'off' })),
+        h('button', { class: 'btn primary', type: 'submit' }, t('useKey')))),
+  );
+}
+
+function login(token) {
+  state.token = token;
+  localStorage.setItem(LS.token, token);
+  location.hash = '#/';
+  refresh();
+}
+
+function logout(ask) {
+  if (ask && !confirm(t('logoutConfirm'))) return;
+  localStorage.removeItem(LS.token);
+  Object.assign(state, { token: null, shop: null, customers: [], detail: null });
+  location.hash = '#/';
+  render();
+}
+
+// ---------- voice ----------
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+/** Where the next thing heard goes: normally a new draft; the card's own mic sets it to "pick by address". */
+let voiceTarget = null;
+function onHeard(text) {
+  const target = voiceTarget;
+  if (target) target(text); else makeDraft(text, true);
+}
+
+/** Speak replies when the shopkeeper used the mic (hands busy, eyes elsewhere), or always if they turned that on. */
+const talk = (fromMic) => state.speakAnswers || !!fromMic;
+
+/** Read the card back: who, what, how much — or the one thing still missing. */
+function speakDraft(s) {
+  if (!talk(s?.fromMic)) return;
+  const name = s.customerName ?? s.spokenName ?? '';
+  if (!s.customerId) {
+    if (s.candidates?.length) speak(t('sayWhich', { name }));
+    else if (name) speak(t('sayNewCustomer', { name }));
+    else speak(t('sayWhose'));
+    return;
+  }
+  const paise = rupeesToPaise(s.amountInput);
+  if (!paise) { speak(t('sayHowMuch', { name })); return; }
+  const amount = spokenRupees(paise);
+  speak(s.kind === 'payment'
+    ? t('sayDraftPayment', { name, amount }) + (s.appliesTo ? ' ' + t('sayFor', { item: itemOr(s.appliesTo.note) }) : '') + '. ' + t('sayConfirm')
+    : t('sayDraftCredit', { name, amount, item: itemOr(s.item.trim()) }) + '. ' + t('sayConfirm'));
+}
+function voiceEnded() {
+  if (voiceTarget && (state.sheet?.listeningForAddress || state.sheet?.listeningForNew)) { state.sheet.listeningForAddress = false; state.sheet.listeningForNew = false; voiceTarget = null; renderSheet(); }
+}
+
+function renderDock() {
+  mount(h('div', { class: 'dock' }, h('div', { class: 'dock-inner' },
+    h('div', { class: 'live', id: 'live' }),
+    h('button', { class: 'mic', id: 'mic', 'aria-label': t('tapToSpeak'), onclick: toggleMic }, '🎤'),
+    h('div', { class: 'mic-label', id: 'micLabel' }),
+    h('form', {
+      class: 'typebar',
+      onsubmit: (ev) => {
+        ev.preventDefault();
+        const v = ev.target.elements.q.value.trim();
+        if (v) { ev.target.reset(); makeDraft(v, false); }
+      },
+    },
+      h('input', { name: 'q', placeholder: t('typePlaceholder'), 'aria-label': t('typeInstead'), autocomplete: 'off', enterkeyhint: 'send', maxlength: 500 }),
+      h('button', { class: 'btn primary', type: 'submit' }, t('go'))))));
+  updateDock();
+}
+
+/** Patch the dock in place (re-rendering would wipe what the user is typing). */
+function updateDock() {
+  const mic = document.getElementById('mic');
+  if (!mic) return;
+  mic.classList.toggle('on', state.listening);
+  mic.disabled = state.busy;
+  document.getElementById('live').textContent = state.live;
+  document.getElementById('micLabel').textContent =
+    state.busy ? t('thinking') : state.listening ? t('listening') : state.micMsg || t('tapToSpeak');
+  document.getElementById('sheetMic')?.classList.toggle('on', state.listening);
+}
+
+// Server speech: record WAV here, our server turns it into text (Sarvam or IndicConformer).
+let recording = null;
+
+async function toggleServerMic() {
+  if (recording) { recording.stop(); return; }
+  try {
+    recording = await startRecording({ maxMs: 15000 });
+  } catch {
+    state.micMsg = t('micDenied');
+    updateDock();
+    document.querySelector('.typebar input')?.focus();
+    return;
+  }
+  state.listening = true;
+  state.micMsg = '';
+  state.live = t('tapToStop');
+  updateDock();
+  const wav = await recording.finished;
+  recording = null;
+  state.listening = false;
+  state.live = '';
+  state.busy = true;
+  updateDock();
+  let transcript = '';
+  try {
+    const res = await fetch('/api/transcribe', {
+      method: 'POST', body: wav,
+      headers: { 'content-type': 'audio/wav', authorization: `Bearer ${state.token}` },
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(json.error?.message || res.statusText), { status: res.status, code: json.error?.code });
+    transcript = json.transcript;
+  } catch (e) {
+    state.busy = false;
+    // Service down: fall back to the browser's own recognition (if any) for next time, and let them type now.
+    if (e.code === 'STT_UNAVAILABLE' || e instanceof TypeError) state.serverSpeech = false;
+    state.micMsg = e.code === 'BAD_AUDIO' ? t('heardNothing') : t('voiceOffline');
+    updateDock();
+    voiceEnded();
+    document.querySelector('.typebar input')?.focus();
+    return;
+  }
+  state.busy = false;
+  updateDock();
+  if (transcript) onHeard(transcript);
+  else { state.micMsg = t('heardNothing'); updateDock(); voiceEnded(); }
+}
+
+function toggleMic() {
+  if ('speechSynthesis' in window) speechSynthesis.cancel(); // don't record our own voice
+  if (state.serverSpeech || recording) { toggleServerMic(); return; }
+  if (state.listening) { rec?.stop(); return; }
+  if (!SR) {
+    state.micMsg = t('noSpeech');
+    updateDock();
+    document.querySelector('.typebar input')?.focus();
+    return;
+  }
+  rec = new SR();
+  rec.lang = state.lang === 'ta' ? 'ta-IN' : 'en-IN';
+  rec.interimResults = true;
+  rec.continuous = false;
+  rec.maxAlternatives = 1;
+  let finalText = '';
+  rec.onresult = (ev) => {
+    let interim = '';
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const r = ev.results[i];
+      if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
+    }
+    state.live = `${finalText} ${interim}`.trim();
+    updateDock();
+  };
+  rec.onerror = (ev) => {
+    state.micMsg = ev.error === 'not-allowed' || ev.error === 'service-not-allowed' ? t('micDenied')
+      : ev.error === 'no-speech' ? t('heardNothing')
+      : ev.error === 'network' ? t('voiceOffline')
+      : t('error', { msg: ev.error });
+    if (ev.error === 'network' || ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+      document.querySelector('.typebar input')?.focus();
+    }
+  };
+  rec.onend = () => {
+    state.listening = false;
+    const text = (finalText || state.live).trim();
+    state.live = '';
+    updateDock();
+    if (text) onHeard(text);
+    else { if (!state.micMsg) { state.micMsg = t('heardNothing'); updateDock(); } voiceEnded(); }
+  };
+  state.listening = true;
+  state.micMsg = '';
+  state.live = '';
+  updateDock();
+  try { rec.start(); } catch { state.listening = false; updateDock(); }
+}
+
+async function makeDraft(text, fromMic = false) {
+  state.busy = true;
+  updateDock();
+  try {
+    const { draft, answer } = await api('POST', '/api/drafts', { transcript: text });
+    if (answer) openAnswer(answer, fromMic);
+    else openFromDraft(draft, fromMic);
+  } catch (e) {
+    if (retryable(e)) openManual(null, 'credit', text); // offline: let them fill it in by hand
+    else toast(t('error', { msg: e.message }));
+  } finally {
+    state.busy = false;
+    updateDock();
+  }
+}
+
+// ---------- answer sheet: "Ravi paid ah?" / "Ravi anna bill anuppu" ----------
+
+const portionWord = (p) => p ? t(`portion_${p.num}_${p.den}`) : '';
+const itemOr = (note) => note || t('goods');
+const who = (c) => c.address ? `${c.name} · ${c.address}` : c.name;
+
+/** Bill lines as short sentences: what was taken, what was paid and towards what. All numbers from the ledger. */
+function billLines(bill) {
+  const when = (iso) => shortDate(iso, state.lang);
+  const out = [];
+  if (bill.openingPaise < 0) out.push(t('openingAdvance', { amount: formatPaise(-bill.openingPaise) }));
+  for (const l of bill.lines) {
+    if (l.kind === 'credit') {
+      let s = t('lineTook', { when: when(l.createdAt), item: itemOr(l.note), amount: formatPaise(l.amountPaise) });
+      if (l.paidTowardsPaise > 0) s += ' ' + t('linePart', { paid: formatPaise(l.paidTowardsPaise), left: formatPaise(Math.max(0, l.amountPaise - l.paidTowardsPaise)) });
+      out.push(s);
+    } else {
+      let s = t('linePaid', { when: when(l.createdAt), amount: formatPaise(l.amountPaise) });
+      // The note usually says it already ("அரிசி ₹500-க்கு பாதி கொடுத்தார்"); otherwise say what it was for.
+      if (l.note) s += ` — ${l.note}`;
+      else if (l.appliesTo) s += ' ' + t('lineFor', { item: itemOr(l.appliesTo.note), amount: formatPaise(l.appliesTo.amountPaise) });
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+function billMessage(customer, bill) {
+  const lines = [t('billHead', { shop: state.shop?.name ?? '', name: who(customer) }), ''];
+  lines.push(...billLines(bill).map((l) => '• ' + l));
+  lines.push('', bill.balancePaise > 0 ? t('totalToPay', { amount: formatPaise(bill.balancePaise) }) : t('nothingDue'));
+  if (customer.shareUrl && bill.balancePaise > 0) lines.push(t('billPay', { url: customer.shareUrl }));
+  return lines.join('\n');
+}
+
+async function sendText(text, phone) {
+  if (navigator.share) {
+    try { await navigator.share({ text }); } catch { /* cancelled */ }
+    return;
+  }
+  const digits = (phone ?? '').replace(/\D/g, '');
+  const to = digits.length === 10 ? '91' + digits : digits;
+  window.open(`https://wa.me/${to}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+}
+
+function speak(text) {
+  if (!('speechSynthesis' in window)) { toast(t('noVoiceOut')); return; }
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = state.lang === 'ta' ? 'ta-IN' : 'en-IN';
+  speechSynthesis.speak(u);
+}
+
+/** What to read aloud: the total, then each open item. */
+function spokenBill(name, bill) {
+  if (bill.balancePaise <= 0) return t('sayNothingDue', { name });
+  const parts = [t('sayOwes', { name, amount: spokenRupees(bill.balancePaise) })];
+  for (const l of bill.lines.slice(-8)) {
+    parts.push(l.kind === 'credit'
+      ? t('sayTook', { item: itemOr(l.note), amount: spokenRupees(l.amountPaise) })
+      : t('sayPaid', { amount: spokenRupees(l.amountPaise) }) + (l.appliesTo ? ' ' + t('sayFor', { item: itemOr(l.appliesTo.note) }) : ''));
+  }
+  return parts.join('. ');
+}
+
+/** One sentence for the screen and for the voice: amounts as {paise} show "₹250" and say "250 ரூபாய்"; dates as {date}. */
+const rs = (paise) => ({ paise });
+const dt = (iso) => ({ date: iso });
+function twoWay(key, vars) {
+  const pick = (aloud) => Object.fromEntries(Object.entries(vars).map(([k, v]) => [k,
+    v && typeof v === 'object' && 'paise' in v ? (aloud ? `${spokenRupees(v.paise)} ${t('rupeesWord')}` : formatPaise(v.paise))
+    : v && typeof v === 'object' && 'date' in v ? new Date(v.date).toLocaleDateString(state.lang === 'ta' ? 'ta-IN' : 'en-IN', { day: 'numeric', month: aloud ? 'long' : 'short' })
+    : v]));
+  return { text: t(key, pick(false)), say: t(key, pick(true)) };
+}
+const joinTwo = (...parts) => ({ text: parts.filter(Boolean).map((p) => p.text).join(' '), say: parts.filter(Boolean).map((p) => p.say).join(' ') });
+const balanceTwo = (name, p) => p > 0 ? twoWay('doneBalance', { name, amount: rs(p) }) : p < 0 ? twoWay('doneAdvance', { name, amount: rs(-p) }) : twoWay('doneNothing', { name });
+
+/** The answer to the menu question for one customer (null for the plain balance question). */
+function askedTwo(a, acc) {
+  const name = acc.customer.name, x = acc.asked;
+  if (!x) return null;
+  if (a.ask === 'last_payment') {
+    const l = x.lastPayment;
+    return l ? twoWay(l.appliesToNote ? 'askLastPaidFor' : 'askLastPaid', { name, amount: rs(l.amountPaise), date: dt(l.at), item: l.appliesToNote ?? '' })
+      : twoWay('askNeverPaid', { name });
+  }
+  if (a.ask === 'last_purchase') {
+    const l = x.lastPurchase;
+    return l ? twoWay('askLastBought', { name, item: itemOr(l.note), amount: rs(l.amountPaise), date: dt(l.at) })
+      : twoWay('askNeverBought', { name, item: x.item || t('goods') });
+  }
+  if (a.ask === 'period') return twoWay('askPeriod', { name, period: t('period_' + x.period), taken: rs(x.takenPaise), paid: rs(x.paidPaise) });
+  return null;
+}
+
+/** Shop-wide answers: who owes most, money collected. */
+function shopCard(a) {
+  const x = a.shop;
+  if (a.ask === 'top_debtors') {
+    const sum = x.top.length ? twoWay('askTopSummary', { count: String(x.count), total: rs(x.totalPaise) }) : twoWay('askTopNone', {});
+    const first = x.top[0] && twoWay('askTopFirst', { name: x.top[0].customer.name, amount: rs(x.top[0].balancePaise) });
+    return { say: joinTwo(first, sum).say, node: h('div', { class: 'card answer' },
+      h('h2', {}, t('askTopTitle')),
+      x.top.length > 0 && h('ul', { class: 'answer-lines' }, x.top.map((d) => h('li', {},
+        h('button', { class: 'link-btn', type: 'button', onclick: () => { closeSheet(); go('/c/' + d.customer.id); } }, who(d.customer)), ' — ', h('strong', {}, formatPaise(d.balancePaise))))),
+      h('p', { class: 'total' }, sum.text)) };
+  }
+  const line = twoWay('askCollection', { period: t('period_' + x.period), paid: rs(x.paidPaise), count: String(x.payments), taken: rs(x.takenPaise) });
+  return { say: line.say, node: h('div', { class: 'card answer' },
+    h('h2', {}, t('askCollectionTitle', { period: t('period_' + x.period) })),
+    h('p', { class: 'total' }, line.text),
+    x.lines.length > 0 && h('ul', { class: 'answer-lines' }, x.lines.map((l) => h('li', {}, `${l.customerName} — ${formatPaise(l.amountPaise)} · ${shortDate(l.at, state.lang)}`)))) };
+}
+
+function openAnswer(a, fromMic = false) {
+  hideToast();
+  closeSheet();
+  // Ask the AI to word the reply (numbers still come from the ledger). Slow on a local model,
+  // so the fixed reply is shown at once and the AI's replaces it when it arrives.
+  const shopWide = !!a.shop;
+  const smart = state.smartReplies && (shopWide || (a.status === 'matched' && a.accounts.length === 1));
+  const say = { text: null }; // what 🔊 reads: the AI's reply once it has arrived
+  const acc = a.accounts[0];
+  const asked = acc && a.status === 'matched' ? askedTwo(a, acc) : null;
+  const shop = shopWide ? shopCard(a) : null;
+  const fixedSay = shop ? shop.say
+    : asked ? joinTwo(asked, balanceTwo(acc.customer.name, acc.bill.balancePaise)).say
+    : acc ? spokenBill(acc.customer.name, acc.bill) : null;
+  const accountCard = (acc) => {
+    const b = acc.bill;
+    const lines = billLines(b);
+    const mine = a.status === 'matched' ? askedTwo(a, acc) : null;
+    return h('div', { class: 'card answer' },
+      h('div', { class: 'row' }, h('strong', {}, who(acc.customer)), balanceAmt(acc.balancePaise)),
+      smart && h('p', { class: 'smart', id: 'smartReply' }, t('smartWait')),
+      mine && h('p', { class: 'why asked' }, mine.text),
+      b.balancePaise > 0
+        ? h('p', { class: 'why' }, t('why', { amount: formatPaise(b.balancePaise) }))
+        : h('p', { class: 'why' }, t('nothingDue')),
+      lines.length > 0 && h('ul', { class: 'answer-lines' }, lines.map((l) => h('li', {}, l))),
+      b.balancePaise > 0 && h('p', { class: 'total' }, t('totalToPay', { amount: formatPaise(b.balancePaise) })),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn', type: 'button', onclick: () => speak(say.text ?? (mine ? joinTwo(mine, balanceTwo(acc.customer.name, b.balancePaise)).say : spokenBill(acc.customer.name, b))) }, t('readAloud')),
+        h('button', { class: 'btn' + (a.mode === 'bill' ? ' primary' : ''), type: 'button', onclick: () => sendText(billMessage(acc.customer, b), acc.customer.phone) }, t('sendBill')),
+        h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); go('/c/' + acc.customer.id); } }, t('ansOpen'))));
+  };
+  const name = a.spokenName ?? '';
+  const head = shopWide ? null : a.status === 'uncertain' ? t('ansWhich', { name })
+    : a.status === 'not_found' ? t('ansNotFound', { name })
+    : a.status === 'no_name' ? t('ansNoName') : null;
+  const sheet = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true' },
+    h('div', { class: 'heard' }, `“${a.transcript}”`),
+    a.mode === 'bill' && h('h2', {}, t('billTitle')),
+    head && h('p', {}, head),
+    shop && smart && h('p', { class: 'smart', id: 'smartReply' }, t('smartWait')),
+    shop?.node,
+    a.accounts.map(accountCard),
+    h('div', { class: 'actions' },
+      shop && h('button', { class: 'btn', type: 'button', onclick: () => speak(say.text ?? shop.say) }, t('readAloud')),
+      h('button', { class: 'btn primary grow', type: 'button', onclick: closeSheet }, t('ansDone'))));
+  const backdrop = h('div', { class: 'backdrop', onclick: (ev) => { if (ev.target === backdrop) closeSheet(); } }, sheet);
+  document.body.append(backdrop);
+  const voice = talk(fromMic);
+  // The plain balance question: say the total now and the AI's explanation when it arrives.
+  // Other questions: the fixed answer already is the answer, so it is spoken at once; the AI's wording is shown (🔊 reads it).
+  const plainBalance = !shopWide && !asked;
+  if (voice) {
+    if (smart && plainBalance) speak(balanceTwo(acc.customer.name, acc.bill.balancePaise).say);
+    else if (fixedSay && (shopWide || a.status === 'matched')) speak(fixedSay);
+    else if (head) speak(head);
+  }
+  if (smart) loadSmartReply(a, acc, sheet, say, voice && plainBalance, fixedSay);
+}
+
+async function loadSmartReply(a, acc, sheet, say, speakIt, fallbackSay) {
+  const el = () => sheet.isConnected ? sheet.querySelector('#smartReply') : null;
+  let reply = null;
+  try {
+    reply = (await api('POST', '/api/replies', {
+      customerId: a.shop ? null : acc.customer.id, transcript: a.transcript, lang: state.lang === 'ta' ? 'ta' : 'en',
+      ask: a.ask ?? 'balance', period: a.period ?? a.shop?.period ?? null, item: a.item ?? null,
+    })).reply;
+  } catch { /* offline or busy: the fixed reply stays */ }
+  const p = el();
+  if (!p) return; // sheet closed meanwhile
+  if (!reply) {
+    p.remove();
+    if (speakIt && fallbackSay) speak(fallbackSay); // fall back to reading the fixed answer
+    return;
+  }
+  p.textContent = '✨ ' + reply.text;
+  say.text = reply.speech;
+  if (speakIt) speak(reply.speech);
+}
+
+async function openCustomerBill(c) {
+  try {
+    const { customer, bill } = await api('GET', `/api/customers/${c.id}/bill`);
+    openAnswer({ mode: 'bill', transcript: t('billFor', { name: who(customer) }), status: 'matched', spokenName: customer.name,
+      accounts: [{ customer, bill, balancePaise: bill.balancePaise }] });
+  } catch (e) { toast(t('error', { msg: e.message })); }
+}
+
+// ---------- draft sheet ----------
+
+function blankSheet() {
+  return {
+    mode: 'manual', transcript: null, issues: [],
+    customerId: null, customerName: null, customerAddress: null,
+    candidates: [], spokenName: null, spokenAddress: null, picking: false, search: '',
+    newName: '', newHouse: '', newStreet: '', newPhone: '', addrQuery: '', pickMsg: null, pickBusy: false,
+    kind: 'credit', amountInput: '', amountTouched: false, draftPaise: null, amountText: null, amountOptions: [], item: '', noteTouched: false,
+    portion: null, appliesTo: null, appliesOptions: [], recent: null, serverRepeat: null,
+    wholeBalance: null, bill: null, balancePaise: null,
+    key: newKey(), saving: false, error: null,
+  };
+}
+
+function openFromDraft(d, fromMic = false) {
+  hideToast();
+  const m = d.customer.match;
+  state.sheet = Object.assign(blankSheet(), {
+    mode: 'voice', transcript: d.transcript, issues: d.issues,
+    customerId: m?.id ?? null, customerName: m?.name ?? null, customerAddress: m?.address ?? null,
+    candidates: d.customer.candidates, spokenName: d.customer.spokenName, spokenAddress: d.customer.spokenAddress,
+    newName: d.customer.spokenName ?? '', ...splitHouse(d.customer.spokenAddress),
+    kind: d.kind, amountInput: d.amountPaise ? paiseToInput(d.amountPaise) : '', draftPaise: d.amountPaise,
+    amountText: d.amountText, amountOptions: d.amountOptions, item: d.item ?? '',
+    portion: d.portion, appliesTo: d.appliesTo, appliesOptions: d.appliesOptions,
+    wholeBalance: d.wholeBalance, bill: d.bill ?? null, balancePaise: d.balancePaise ?? null,
+    serverRepeat: d.repeatOf, key: d.idempotencyKey, fromMic,
+  });
+  if (d.portion && d.appliesTo) autoNote(state.sheet);
+  if (d.wholeBalance) autoNote(state.sheet);
+  renderSheet();
+  if (state.sheet.customerId && (!d.appliesOptions.length || (d.wholeBalance && !d.bill))) loadRecent();
+  else if (d.wholeBalance && d.bill && talk(fromMic)) speakSettle(state.sheet);
+  if (!d.wholeBalance) speakDraft(state.sheet);
+}
+
+function openManual(c, kind, transcript = null) {
+  hideToast();
+  state.sheet = Object.assign(blankSheet(), {
+    transcript, kind, customerId: c?.id ?? null, customerName: c?.name ?? null, customerAddress: c?.address ?? null,
+  });
+  renderSheet();
+  if (c) loadRecent();
+}
+
+function closeSheet() {
+  if (state.sheet?.listeningForAddress) { voiceTarget = null; }
+  state.sheet = null;
+  document.querySelector('.backdrop')?.remove();
+}
+
+/** After a customer is chosen: their credits (for "paid towards") and anything saved minutes ago (repeat warning). */
+async function loadRecent() {
+  const s = state.sheet;
+  if (!s?.customerId) return;
+  const id = s.customerId;
+  try {
+    const r = await api('GET', `/api/customers/${id}/recent`);
+    if (state.sheet !== s || s.customerId !== id) return;
+    s.recent = r.recent;
+    s.appliesOptions = r.credits.slice(0, 8);
+    s.bill = r.bill;
+    s.balancePaise = r.balancePaise;
+    if (s.wholeBalance) { recompute(s); renderSheet(); if (talk(s.fromMic)) speakSettle(s); return; }
+    if (s.kind === 'payment' && s.portion && !s.appliesTo && r.credits.length) {
+      s.appliesTo = r.credits.find((c) => c.remainingPaise > 0) ?? r.credits[0];
+    }
+    recompute(s);
+    renderSheet();
+  } catch { /* offline: the card still works without these extras */ }
+}
+
+/** Amount for "paid half of it" and the auto note, from the chosen credit. */
+function recompute(s) {
+  // "Paid everything": the amount is the balance from the ledger.
+  if (s.kind === 'payment' && s.wholeBalance && s.balancePaise !== null && !s.amountTouched) {
+    if (s.balancePaise > 0) {
+      s.amountInput = paiseToInput(s.balancePaise);
+      s.draftPaise = s.balancePaise;
+      s.amountText = s.wholeBalance.text;
+    }
+    autoNote(s);
+    return;
+  }
+  if (s.kind === 'payment' && s.portion && s.appliesTo && !s.amountTouched) {
+    const { num, den } = s.portion;
+    const p = num === den ? (s.appliesTo.remainingPaise || s.appliesTo.amountPaise) : portionPaise(s.appliesTo.amountPaise, num, den);
+    s.amountInput = paiseToInput(p);
+    s.draftPaise = p;
+    s.amountText = s.portion.text;
+  }
+  autoNote(s);
+}
+
+function autoNote(s) {
+  if (s.noteTouched || s.kind !== 'payment') return;
+  if (s.wholeBalance) { s.item = t('settleNote'); return; }
+  if (!s.appliesTo) return;
+  const vars = { item: itemOr(s.appliesTo.note), amount: formatPaise(s.appliesTo.amountPaise), portion: portionWord(s.portion) };
+  s.item = s.portion ? t('portionNote', vars) : t('towardsNote', vars);
+}
+
+function repeatOf(s, paise) {
+  if (!paise || !s.customerId) return null;
+  if (s.recent) return s.recent.find((e) => e.kind === s.kind && e.amountPaise === paise) ?? null;
+  return s.serverRepeat;
+}
+
+function minutesAgo(iso) {
+  const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  return m < 1 ? t('justNow') : t('minAgo', { n: m });
+}
+
+const AMOUNT_ISSUES = ['AMOUNT_MISSING', 'AMOUNT_NOT_IN_SPEECH', 'AMOUNT_UNCLEAR'];
+const CUSTOMER_ISSUES = ['CUSTOMER_MISSING', 'CUSTOMER_UNCERTAIN', 'CUSTOMER_NOT_FOUND', 'ADDRESS_NEEDED', 'ADDRESS_DIFFERS'];
+const LIVE_ISSUES = ['POSSIBLE_REPEAT', 'MORE_THAN_DUE', 'NOTHING_DUE', 'NOT_FULL_BALANCE']; // recomputed here as the card changes
+
+/** Read the bill a full payment clears, and ask to confirm. */
+function speakSettle(s) {
+  if (!s.bill || !s.customerName) return;
+  speak(spokenBill(s.customerName, s.bill) + '. ' + t('sayConfirm'));
+}
+
+/** After a full payment is saved: the cleared bill, marked paid, to hear and send. */
+function openReceipt(customer, bill, paidPaise, fromMic = false) {
+  hideToast();
+  closeSheet();
+  const lines = billLines(bill);
+  const text = [t('receiptHead', { shop: state.shop?.name ?? '', name: who(customer) }), '', ...lines.map((l) => '• ' + l), '',
+    t('receiptPaid', { amount: formatPaise(paidPaise) }), t('receiptSettled')].join('\n');
+  const say = t('saySettled', { name: customer.name, amount: spokenRupees(paidPaise) });
+  const sheet = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true' },
+    h('h2', { class: 'settled' }, '✓ ', t('settledTitle', { name: who(customer) })),
+    h('div', { class: 'card answer' },
+      lines.length > 0 && h('ul', { class: 'answer-lines' }, lines.map((l) => h('li', {}, l))),
+      h('p', { class: 'total' }, t('receiptPaid', { amount: formatPaise(paidPaise) })),
+      h('p', {}, t('receiptSettled'))),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn', type: 'button', onclick: () => speak(say) }, t('readAloud')),
+      h('button', { class: 'btn', type: 'button', onclick: () => sendText(text, customer.phone) }, t('sendReceipt')),
+      h('button', { class: 'btn primary grow', type: 'button', onclick: closeSheet }, t('ansDone'))));
+  const backdrop = h('div', { class: 'backdrop', onclick: (ev) => { if (ev.target === backdrop) closeSheet(); } }, sheet);
+  document.body.append(backdrop);
+  if (talk(fromMic)) speak(say);
+}
+
+function renderSheet() {
+  document.querySelector('.backdrop')?.remove();
+  const s = state.sheet;
+  if (!s) return;
+  const paise = rupeesToPaise(s.amountInput);
+  const issues = s.issues.filter((i) =>
+    !LIVE_ISSUES.includes(i) && !(AMOUNT_ISSUES.includes(i) && paise) && !(CUSTOMER_ISSUES.includes(i) && s.customerId));
+  const rep = repeatOf(s, paise);
+  const full = s.kind === 'payment' && s.wholeBalance && s.customerId;
+  const nothingDue = full && s.balancePaise !== null && s.balancePaise <= 0;
+  const notFull = full && s.balancePaise > 0 && paise && paise !== s.balancePaise;
+  const over = s.kind === 'payment' && s.appliesTo && paise && s.appliesTo.remainingPaise > 0 && paise > s.appliesTo.remainingPaise;
+  const issueText = (i) => t('issue_' + i, { name: s.spokenName ?? '' });
+
+  const pick = (c) => {
+    Object.assign(s, { customerId: c.id, customerName: c.name, customerAddress: c.address ?? null, picking: false, pickMsg: null, recent: null, appliesTo: null, appliesOptions: [] });
+    renderSheet();
+    loadRecent();
+  };
+  const chip = (c, cls) => h('button', { class: 'chip ' + cls, type: 'button', onclick: () => pick(c) }, who(c));
+
+  // customer field
+  let customerField;
+  if (s.customerId && !s.picking) {
+    customerField = h('div', { class: 'chosen' }, who({ name: s.customerName, address: s.customerAddress }),
+      h('button', { class: 'link-btn', type: 'button', onclick: () => { s.picking = true; renderSheet(); } }, t('change')));
+  } else {
+    const q = s.search.trim().toLowerCase();
+    const others = state.customers.filter((c) => !s.candidates.some((x) => x.id === c.id)
+      && (!q || c.name.toLowerCase().includes(q) || (c.address ?? '').toLowerCase().includes(q))).slice(0, 12);
+    const sameName = s.issues.includes('ADDRESS_NEEDED') && s.candidates.length > 1;
+    customerField = h('div', {},
+      sameName
+        ? h('div', { class: 'label' }, t('whichAddress', { name: s.spokenName ?? s.candidates[0].name }))
+        : h('div', { class: 'label' }, t('whichCustomer')),
+      h('div', { class: 'chips' }, s.candidates.map((c) => chip(c, 'suggest'))),
+      // Say or type the address to pick among same-name customers.
+      sameName && h('form', { class: 'inline', onsubmit: (ev) => { ev.preventDefault(); pickByAddress(s.addrQuery); } },
+        h('input', { value: s.addrQuery, placeholder: t('addressPlaceholder'), 'aria-label': t('address'), oninput: (ev) => { s.addrQuery = ev.target.value; } }),
+        h('button', { class: 'btn', type: 'submit', disabled: s.pickBusy }, t('find')),
+        h('button', { class: 'btn mic-sm' + (s.listeningForAddress ? ' on' : ''), type: 'button', id: 'sheetMic', 'aria-label': t('sayAddress'), onclick: listenForAddress }, '🎤')),
+      s.pickMsg && h('p', { class: 'hint' }, s.pickMsg),
+      !sameName && h('div', { class: 'chips' }, others.map((c) => chip(c, ''))),
+      !sameName && h('div', { class: 'field' },
+        h('input', {
+          value: s.search, placeholder: t('searchCustomers'), 'aria-label': t('searchCustomers'),
+          oninput: (ev) => { s.search = ev.target.value; const pos = ev.target.selectionStart; renderSheet(); const el = document.querySelector('.sheet input'); el?.focus(); el?.setSelectionRange(pos, pos); },
+        })),
+      // New customer: name + address, prefilled from what was said.
+      h('details', { class: 'new-customer', open: s.issues.includes('CUSTOMER_NOT_FOUND') || s.issues.includes('ADDRESS_DIFFERS') || s.pickMsgNew || undefined },
+        h('summary', {}, t('addNew')),
+        h('label', {}, t('newCustomerName'), h('input', { value: s.newName, maxlength: 100, oninput: (ev) => { s.newName = ev.target.value; } })),
+        h('div', { class: 'house-street' },
+          h('label', { class: 'house' }, t('houseLabel'), h('input', { value: s.newHouse, maxlength: 20, placeholder: t('housePlaceholder'), inputmode: 'text', oninput: (ev) => { s.newHouse = ev.target.value; } })),
+          h('label', { class: 'street' }, t('streetLabel'), h('input', { value: s.newStreet, maxlength: 180, placeholder: t('addressPlaceholder'), oninput: (ev) => { s.newStreet = ev.target.value; } })),
+          h('button', { class: 'btn mic-sm' + (s.listeningForNew ? ' on' : ''), type: 'button', 'aria-label': t('sayAddress'), onclick: listenForNewAddress }, '🎤')),
+        h('label', {}, t('phoneLabel'), h('input', { type: 'tel', inputmode: 'numeric', autocomplete: 'off', value: s.newPhone, maxlength: 16, placeholder: t('phonePlaceholder'), oninput: (ev) => { s.newPhone = ev.target.value; } })),
+        h('p', { class: 'hint' }, t('houseStreetHint')),
+        h('button', { class: 'btn', type: 'button', onclick: () => addCustomer(s.newName, s.newHouse, s.newStreet, s.newPhone) }, t('addCustomerBtn'))));
+  }
+
+  // payment towards a purchase ("paid half for the rice")
+  let towardsField = null;
+  if (s.kind === 'payment' && s.customerId && s.appliesOptions.length && !full) {
+    const choose = (c) => { s.appliesTo = c; if (!c) { s.portion = null; } recompute(s); renderSheet(); };
+    towardsField = h('div', { class: 'field' },
+      h('div', { class: 'label' }, t('towards')),
+      h('div', { class: 'chips' },
+        s.appliesOptions.map((c) => h('button', { class: 'chip' + (s.appliesTo?.id === c.id ? ' sel' : ''), type: 'button', onclick: () => choose(c) },
+          `${itemOr(c.note)} ${formatPaise(c.amountPaise)} · ${shortDate(c.createdAt, state.lang)}`,
+          c.remainingPaise < c.amountPaise ? h('small', {}, ' ' + t('left', { amount: formatPaise(c.remainingPaise) })) : null)),
+        h('button', { class: 'chip' + (!s.appliesTo ? ' sel' : ''), type: 'button', onclick: () => choose(null) }, t('towardsNone'))));
+  }
+
+  const confirmBtn = h('button', {
+    class: 'btn primary grow', id: 'confirmBtn',
+    disabled: !(s.customerId && paise) || s.saving, onclick: confirmSheet,
+  }, rep ? t('saveAgain') : t('confirm'));
+
+  const sheet = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true' },
+    s.transcript && h('div', { class: 'heard' }, `“${s.transcript}”`),
+    (issues.length > 0 || rep || over || nothingDue || notFull) && h('ul', { class: 'issues' },
+      nothingDue && h('li', {}, t('issue_NOTHING_DUE', { name: s.customerName })),
+      notFull && h('li', {}, t('issue_NOT_FULL_BALANCE', { balance: formatPaise(s.balancePaise), amount: formatPaise(paise) }),
+        ' ', h('button', { class: 'link-btn', type: 'button', onclick: () => { s.amountInput = paiseToInput(s.balancePaise); s.draftPaise = s.balancePaise; s.amountText = s.wholeBalance.text; s.amountTouched = true; renderSheet(); } },
+          t('useBalance', { balance: formatPaise(s.balancePaise) }))),
+      // "Which Ravi?" is asked right at the customer field, so don't say it twice.
+      issues.filter((i) => !(i === 'ADDRESS_NEEDED' && s.candidates.length > 1)).map((i) => h('li', {}, issueText(i))),
+      rep && h('li', { class: 'warn' }, t('issue_POSSIBLE_REPEAT', { ago: minutesAgo(rep.createdAt) })),
+      over && h('li', {}, t('issue_MORE_THAN_DUE'))),
+    h('div', { class: 'field' }, h('div', { class: 'label' }, t('customer')), customerField),
+    h('div', { class: 'field' }, h('div', { class: 'seg' },
+      h('button', { type: 'button', class: 'credit' + (s.kind === 'credit' ? ' sel' : ''), 'aria-pressed': String(s.kind === 'credit'), onclick: () => { s.kind = 'credit'; renderSheet(); } },
+        t('credit'), h('small', {}, t('creditHint'))),
+      h('button', { type: 'button', class: 'payment' + (s.kind === 'payment' ? ' sel' : ''), 'aria-pressed': String(s.kind === 'payment'), onclick: () => { s.kind = 'payment'; recompute(s); renderSheet(); } },
+        t('payment'), h('small', {}, t('paymentHint'))))),
+    towardsField,
+    // "Paid everything": the bill this payment clears, from the ledger.
+    full && s.bill && s.bill.lines.length > 0 && h('div', { class: 'field' },
+      h('div', { class: 'label' }, t('clears')),
+      h('div', { class: 'card answer' },
+        h('ul', { class: 'answer-lines' }, billLines(s.bill).map((l) => h('li', {}, l))),
+        h('p', { class: 'total' }, t('totalToPay', { amount: formatPaise(s.bill.balancePaise) })),
+        h('button', { class: 'btn', type: 'button', onclick: () => speakSettle(s) }, t('readAloud')))),
+    h('div', { class: 'field' },
+      h('label', {}, t('amount'),
+        h('input', {
+          class: 'money', inputmode: 'decimal', value: s.amountInput, placeholder: '₹', autocomplete: 'off',
+          oninput: (ev) => {
+            s.amountInput = ev.target.value;
+            s.amountTouched = true;
+            const ok = rupeesToPaise(s.amountInput);
+            document.getElementById('confirmBtn').disabled = !(s.customerId && ok) || s.saving;
+            document.getElementById('amtErr').textContent = s.amountInput && !ok ? t('invalidAmount') : '';
+          },
+          onchange: () => renderSheet(), // refresh repeat / over-payment warnings
+        })),
+      full && s.balancePaise > 0 && paise === s.balancePaise
+        ? h('div', { class: 'hint' }, t('fullBalanceHint', { text: s.wholeBalance.text }))
+        : s.portion && s.appliesTo && paise === s.draftPaise
+        ? h('div', { class: 'hint' }, t('portionOf', { portion: portionWord(s.portion), amount: formatPaise(s.appliesTo.amountPaise), item: itemOr(s.appliesTo.note) }))
+        : s.amountText && paise === s.draftPaise && h('div', { class: 'hint' }, t('heardAs', { text: s.amountText })),
+      h('div', { class: 'err', id: 'amtErr' }),
+      s.amountOptions.length > 1 || (!paise && s.amountOptions.length)
+        ? h('div', {}, h('div', { class: 'hint' }, t('whichAmount')), h('div', { class: 'chips' },
+            s.amountOptions.map((o) => h('button', {
+              class: 'chip' + (paise === o.paise ? ' sel' : ''), type: 'button',
+              onclick: () => { s.amountInput = paiseToInput(o.paise); s.draftPaise = o.paise; s.amountText = o.text; s.amountTouched = true; renderSheet(); },
+            }, `${formatPaise(o.paise)}  “${o.text}”`))))
+        : null),
+    h('div', { class: 'field' },
+      h('label', {}, t('item'), h('input', { value: s.item, maxlength: 200, oninput: (ev) => { s.item = ev.target.value; s.noteTouched = true; } }))),
+    s.error && h('div', { class: 'err' }, s.error),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn', type: 'button', onclick: closeSheet }, t('cancel')),
+      confirmBtn));
+
+  const backdrop = h('div', { class: 'backdrop', onclick: (ev) => { if (ev.target === backdrop) closeSheet(); } }, sheet);
+  document.body.append(backdrop);
+}
+
+/** "Which Ravi?" -> the address said or typed -> the server matches it (AI when available, else offline). */
+async function pickByAddress(text) {
+  const s = state.sheet;
+  if (!s || !text?.trim()) return;
+  s.addrQuery = text.trim();
+  s.pickBusy = true;
+  s.pickMsg = null;
+  renderSheet();
+  try {
+    const r = await api('POST', '/api/customers/pick', { candidateIds: s.candidates.map((c) => c.id), address: s.addrQuery });
+    if (state.sheet !== s) return;
+    if (r.status === 'matched') {
+      Object.assign(s, { customerId: r.customer.id, customerName: r.customer.name, customerAddress: r.customer.address, picking: false });
+      loadRecent();
+      if (!s.wholeBalance) speakDraft(s);
+    } else if (r.status === 'uncertain') {
+      s.candidates = r.candidates;
+      s.pickMsg = t('pickStillUnsure');
+      if (talk(s.fromMic)) speak(s.pickMsg);
+    } else {
+      s.pickMsg = t('noOneThere', { name: s.spokenName ?? s.candidates[0]?.name ?? '' });
+      Object.assign(s, splitHouse(s.addrQuery));
+      s.pickMsgNew = true;
+      if (talk(s.fromMic)) speak(s.pickMsg);
+    }
+  } catch (e) {
+    s.pickMsg = t('error', { msg: e.message });
+  }
+  s.pickBusy = false;
+  renderSheet();
+}
+
+/** The sheet's own mic: the next thing heard is an address, not a new entry. */
+/** New customer: say "12 Gandhi street" and it fills both boxes. */
+function listenForNewAddress() {
+  const s = state.sheet;
+  if (!s) return;
+  if (s.listeningForNew) { toggleMic(); return; }
+  s.listeningForNew = true;
+  voiceTarget = (text) => {
+    s.listeningForNew = false; voiceTarget = null;
+    const { phone, rest } = takeMobile(text);
+    if (phone) s.newPhone = phone;
+    if (rest.trim()) Object.assign(s, splitHouse(rest));
+    renderSheet();
+    if (!s.newHouse || !s.newStreet) speak(t(s.newHouse ? 'needStreet' : 'needHouse', { name: s.newName }));
+    else if (!mobile(s.newPhone)) speak(t('needPhone', { name: s.newName }));
+    else speak(`${s.newHouse}, ${s.newStreet}. ${t('phoneLabel')} ${s.newPhone.split('').join(' ')}. ${t('sayConfirm')}`);
+  };
+  renderSheet();
+  toggleMic();
+}
+
+function listenForAddress() {
+  const s = state.sheet;
+  if (!s) return;
+  if (s.listeningForAddress) { toggleMic(); return; }
+  s.listeningForAddress = true;
+  voiceTarget = (text) => { s.listeningForAddress = false; voiceTarget = null; pickByAddress(text); };
+  renderSheet();
+  toggleMic();
+}
+
+/** "12 Gandhi street" / "door no 4/12A, காந்தி தெரு" -> { newHouse: "12", newStreet: "Gandhi street" } (the server checks it properly). */
+function splitHouse(address) {
+  const a = (address ?? '').trim();
+  const num = String.raw`\d{1,5}(?:[a-zA-Z](?![\p{L}]))?(?:\s*[\/-]\s*\d{1,5}[a-zA-Z]?)?`;
+  const m = new RegExp(String.raw`(?:^|[\s,])(?:(?:door|house|d\.?)\s*)?(?:no\.?|number|nambar|எண்|நம்பர்)?\s*[:#]?\s*(${num})(?![\d\p{L}\p{M}])`, 'iu').exec(a)
+    ?? new RegExp(String.raw`(?:^|[\s,])(${num})(?=\s*-?\s*(?:ஆம்|aam)\s*(?:number|nambar|நம்பர்)?)`, 'iu').exec(a);
+  if (!m) return { newHouse: '', newStreet: a };
+  const rest = a.slice(m.index + m[0].length).replace(/^\s*-?\s*(?:ஆம்|aam)?\s*(?:number|nambar|நம்பர்)?\s*(?:-?\s*(?:la|ல)(?![\p{L}\p{M}]))?/iu, '');
+  const street = (a.slice(0, m.index) + ' ' + rest).replace(/^[\s,.-]+|[\s,.-]+$/g, '').replace(/\s+/g, ' ');
+  return { newHouse: m[1].replace(/\s+/g, '').toUpperCase(), newStreet: street };
+}
+
+/** "98765 43210", "+91 98765-43210", "098765 43210" -> "9876543210"; null if not a mobile number (the server checks again). */
+function mobile(raw) {
+  let d = (raw ?? '').replace(/\D/g, '');
+  if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
+  else if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+  return /^[6-9]\d{9}$/.test(d) ? d : null;
+}
+/** A mobile number said inside other words: "12 Gandhi street 98765 43210" -> { phone, rest: "12 Gandhi street" }. */
+function takeMobile(text) {
+  for (const m of (text ?? '').matchAll(/(?:\+?91[\s-]*|0)?[6-9](?:[\s-]*\d){9}(?!\d)/g)) {
+    const phone = mobile(m[0]);
+    if (phone) return { phone, rest: (text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length)).replace(/(?<![\p{L}\p{M}])(phone|mobile|cell|number|nambar|no|போன்|நம்பர்|மொபைல்|செல்)(?![\p{L}\p{M}])/giu, ' ').replace(/\s*,\s*(,\s*)*/g, ', ').replace(/^[\s,]+|[\s,]+$/g, '').replace(/\s+/g, ' ').trim() };
+  }
+  return { phone: null, rest: text ?? '' };
+}
+
+async function addCustomer(name, house, street, phone) {
+  const s = state.sheet;
+  const nm = niceName(name);
+  if (!nm) { s.error = t('needName'); renderSheet(); return; }
+  if (!house?.trim() || !/\d/.test(house)) { s.error = t('needHouse', { name: nm }); renderSheet(); return; }
+  if (!street?.trim()) { s.error = t('needStreet', { name: nm }); renderSheet(); return; }
+  const ph = mobile(phone);
+  if (!ph) { s.error = t(phone?.trim() ? 'badPhone' : 'needPhone', { name: nm }); renderSheet(); return; }
+  s.error = null;
+  try {
+    const { customer } = await api('POST', '/api/customers', { name: nm, address: `${house.trim()}, ${street.trim()}`, phone: ph });
+    state.customers.push(customer);
+    Object.assign(s, { customerId: customer.id, customerName: customer.name, customerAddress: customer.address, picking: false, search: '', pickMsg: null });
+    loadRecent();
+  } catch (e) {
+    const ids = e.customerIds ?? [];
+    const found = state.customers.filter((c) => ids.includes(c.id));
+    if (e.code === 'DUPLICATE_CUSTOMER' && found.length === 1) {
+      Object.assign(s, { customerId: found[0].id, customerName: found[0].name, customerAddress: found[0].address, picking: false });
+      toast(t('alreadyThere', { name: who(found[0]) }));
+      loadRecent();
+    } else if (e.code === 'PHONE_REQUIRED' || e.code === 'PHONE_INVALID') {
+      s.error = t('badPhone', { name: nm });
+    } else if (e.code === 'ADDRESS_INCOMPLETE') {
+      s.error = t('needHouse', { name: nm });
+    } else if (e.code === 'ADDRESS_NEEDED') {
+      s.candidates = found;
+      s.error = found.some((c) => !c.address) ? t('existsNoAddress', { name: nm }) : t('needAddress', { name: nm });
+    } else {
+      s.error = t('error', { msg: e.message });
+    }
+  }
+  renderSheet();
+}
+
+/**
+ * The "done" reply after saving, from the ledger's numbers:
+ *   "Done! Milk ₹50 fully paid. Ravi anna still has to pay ₹260 in all."
+ *   "Done. ₹30 towards rice; ₹220 left on rice. …"
+ */
+function doneMessage(s, paise, balancePaise) {
+  const name = s.customerName;
+  const parts = []; // [screen, spoken]
+  const amt = (p) => [formatPaise(p), spokenRupees(p) + ' ' + t('rupeesWord')];
+  if (s.kind === 'payment' && s.appliesTo) {
+    const item = itemOr(s.appliesTo.note);
+    const left = s.appliesTo.remainingPaise - paise;
+    if (left <= 0) parts.push(['doneItemPaid', { item, amount: amt(paise) }]);
+    else parts.push(['doneItemPart', { item, amount: amt(paise), left: amt(left) }]);
+  } else if (s.kind === 'payment') {
+    parts.push(['donePaid', { name, amount: amt(paise) }]);
+  } else {
+    parts.push(['doneCredit', { name, item: itemOr(s.item.trim()), amount: amt(paise) }]);
+  }
+  parts.push(balancePaise > 0 ? ['doneBalance', { name, amount: amt(balancePaise) }]
+    : balancePaise < 0 ? ['doneAdvance', { name, amount: amt(-balancePaise) }] : ['doneNothing', { name }]);
+  const render = (which) => parts.map(([key, v]) => t(key, Object.fromEntries(Object.entries(v).map(([k, x]) => [k, Array.isArray(x) ? x[which] : x])))).join(' ');
+  return { text: render(0), say: render(1) };
+}
+
+async function confirmSheet() {
+  const s = state.sheet;
+  const paise = rupeesToPaise(s.amountInput);
+  if (!s.customerId || !paise || s.saving) return;
+  const body = {
+    customerId: s.customerId,
+    kind: s.kind,
+    amountPaise: paise,
+    note: s.item.trim() || null,
+    // "voice" only if the amount is exactly what the speech said (or its fraction); any hand edit is "manual"
+    source: s.mode === 'voice' && paise === s.draftPaise ? 'voice' : 'manual',
+    transcript: s.transcript,
+    idempotencyKey: s.key,
+    appliesToEntryId: s.kind === 'payment' && s.appliesTo ? s.appliesTo.id : null,
+  };
+  s.saving = true;
+  document.getElementById('confirmBtn').disabled = true;
+  try {
+    const r = await api('POST', '/api/entries', body);
+    closeSheet();
+    if (s.kind === 'payment' && s.wholeBalance && s.bill && r.balancePaise <= 0) {
+      const c = state.customers.find((x) => x.id === s.customerId) ?? { id: s.customerId, name: s.customerName, address: s.customerAddress };
+      openReceipt(c, s.bill, paise, s.fromMic);
+    } else {
+      const done = doneMessage(s, paise, r.balancePaise);
+      toast('✓ ' + done.text, { label: t('undo'), fn: () => undoEntry(r.entry.id) });
+      if (talk(s.fromMic)) speak(done.say);
+    }
+    refresh();
+  } catch (e) {
+    if (retryable(e)) {
+      state.queue.push({ ...body, customerName: s.customerName });
+      saveQueue();
+      closeSheet();
+      toast(t('savedOffline'), { label: t('undo'), fn: () => { state.queue = state.queue.filter((q) => q.idempotencyKey !== body.idempotencyKey); saveQueue(); render(); } });
+      if (talk(s.fromMic)) speak(t('savedOffline'));
+      render();
+    } else {
+      s.saving = false;
+      s.error = t('error', { msg: e.message });
+      renderSheet();
+    }
+  }
+}
+
+function confirmUndo(e) {
+  if (confirm(`${t('undoEntry')}\n${t(e.kind)} ${formatPaise(e.amountPaise)}${e.note ? ' · ' + e.note : ''}`)) undoEntry(e.id);
+}
+
+async function undoEntry(entryId) {
+  try {
+    await api('POST', `/api/entries/${entryId}/reverse`, { idempotencyKey: newKey() });
+    toast(t('undone'));
+  } catch (e) {
+    toast(t('error', { msg: e.message }));
+  }
+  refresh();
+}
+
+// ---------- share ----------
+
+async function shareCustomer(c) {
+  await sendText(t('shareMsg', { shop: state.shop?.name ?? '', balance: formatPaise(c.balancePaise), url: c.shareUrl }), c.phone);
+}
+
+async function editPhone(c) {
+  const v = prompt(t('phoneLabel'), c.phone ?? '');
+  if (v === null) return;
+  if (!mobile(v)) { toast(t('badPhone', { name: c.name })); return; }
+  try {
+    await api('PATCH', `/api/customers/${c.id}`, { phone: mobile(v) });
+  } catch (e) {
+    toast(t('error', { msg: e.message }));
+  }
+  refresh();
+}
+
+async function editAddress(c) {
+  const cur = splitHouse(c.address);
+  const house = prompt(t('houseLabel'), cur.newHouse);
+  if (house === null) return;
+  const street = prompt(t('streetLabel'), cur.newStreet);
+  if (street === null) return;
+  if (!/\d/.test(house) || !street.trim()) { toast(t('needHouse', { name: c.name })); return; }
+  try {
+    await api('PATCH', `/api/customers/${c.id}`, { address: `${house.trim()}, ${street.trim()}` });
+  } catch (e) {
+    toast(t('error', { msg: e.message }));
+  }
+  refresh();
+}
+
+// ---------- toast ----------
+
+let toastTimer;
+function hideToast() { clearTimeout(toastTimer); document.getElementById('toast').hidden = true; }
+function toast(msg, action) {
+  const el = document.getElementById('toast');
+  el.replaceChildren(h('span', {}, msg));
+  if (action) el.append(h('button', { onclick: () => { el.hidden = true; action.fn(); } }, action.label));
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, action ? 7000 : 3500);
+}
+
+// ---------- start ----------
+
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && state.sheet) closeSheet(); });
+window.addEventListener('online', flushQueue);
+setInterval(flushQueue, 30_000);
+render();
+refresh().then(flushQueue);
