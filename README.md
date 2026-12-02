@@ -57,6 +57,19 @@ Either way the AI only suggests; the same checks run on its output, and gaps it 
 
 **Smart replies.** With an AI model set up, answers to questions (*evlo tharanum?*, *bill anuppu*) are also worded by the AI, e.g. *"ரவி அண்ணா ₹310 தரணும். அரிசிக்கு ₹250 கொடுத்தாரு, பால் ₹60 இன்னும் பாக்கி."* The AI never sees or writes a number: it gets labels (`{balance}`, `{item1}`, `{pay1_amount}`…) and the account line by line, writes the sentence with labels, and `src/parse/reply.ts` fills in the ledger's values. The reply is thrown away (the fixed reply stays) if it has a digit, a number word, a currency word, an unknown label, says "only", ties a payment to the wrong item, or leaves out the balance. The fixed reply shows at once; the AI's replaces it when ready (✨). Replies are spoken when the mic was used, or always with *Read answers aloud* in Settings.
 
+## Use it on your phone (HTTPS, so the mic works)
+Phones only allow the microphone on `https://` pages (or `localhost`), so `http://192.168.x.x:3000` opens but voice won't start. One-time setup:
+1. On the computer: `npm run cert`. This makes `certs/` (git-ignored): a small **Voice Khata local CA** and a certificate for this computer's Wi-Fi address. The CA is limited by *name constraints*: it can only vouch for private network addresses (192.168.x, 10.x, 172.16–31.x, Tailscale 100.64/10), `localhost` and `*.local`, never for real websites, so installing it can't be used to spy on your other browsing.
+2. `npm start`. It prints the phone address, e.g. `https://192.168.1.12:3443` (`HTTPS_PORT` changes the port).
+3. On the phone, on the same Wi-Fi, open `http://<computer IP>:3000/ca.crt` and install it once:
+   - **Android:** Settings → Security → Encryption & credentials → Install a certificate → **CA certificate**.
+   - **iPhone:** Settings → Profile Downloaded → Install; then Settings → General → About → Certificate Trust Settings → turn on *Voice Khata local CA*.
+4. Open the `https://…:3443` address on the phone. Add it to the home screen for an app icon.
+
+If the computer's Wi-Fi address changes, run `npm run cert` again and restart. The phone keeps trusting the same CA, so there's nothing to install again. Keep `certs/ca.key` private, and don't copy it anywhere.
+*Quick alternative for a single test on Android Chrome:* open `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add `http://192.168.1.12:3000`, and relaunch.
+Customer bill links still point to `PUBLIC_URL`; customers' phones won't trust the local CA. Real customer links come with the online deploy (item 13).
+
 ## PIN lock
 Settings → **PIN lock** sets a 4–6 digit PIN for this phone. The app then asks for it when it opens and after 1–30 minutes unused (you choose), so staff, children or customers at the counter can't add or undo entries. The PIN never leaves the phone and is stored only as a salted PBKDF2 hash. After 5 wrong tries the phone makes you wait 30 s, then longer each time. **Forgot the PIN?** Tap *Forgot?* on the lock screen: it logs out, and you log back in with the shop key (no records are lost; they live on the server). Keep the shop key written down somewhere safe.
 

@@ -3,6 +3,8 @@
 //   DATABASE_PATH   (default ./khata.db)
 //   BACKUP_DIR      daily checked backups, last 30 kept (default ./backups; put it on another disk/USB/synced folder)
 //   BACKUP_KEEP     how many daily backups to keep (default 30)
+//   HTTPS_PORT      (default 3443) https is served too when certs/server.crt exists (make it with: npm run cert)
+//   CERT_DIR        (default ./certs)
 //   PUBLIC_URL      base URL for customer links (default http://localhost:PORT)
 //   ANTHROPIC_API_KEY  optional; without it drafts use the offline rules
 //   SARVAM_API_KEY  optional; server speech-to-text with Sarvam AI (recommended for Tamil)
@@ -12,7 +14,11 @@
 //   CLAUDE_MODEL    claude-opus-5-5 (default) or claude-haiku-5-5; compare with `npm run compare-models`
 //   OLLAMA_MODEL    optional free local model instead of Claude, e.g. gemma4:e4b (used only without ANTHROPIC_API_KEY)
 //   OLLAMA_URL      default http://127.0.0.1:11434
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { existsSync, readFileSync } from 'node:fs';
+import { networkInterfaces } from 'node:os';
+import { join } from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { openDb } from '../db.ts';
 import { createApp } from './app.ts';
@@ -45,7 +51,27 @@ const localModel = !anthropic && process.env.OLLAMA_MODEL
   : null;
 
 const app = createApp({ db, anthropic, claudeModel, localModel, transcriber, publicUrl: process.env.PUBLIC_URL ?? `http://localhost:${port}` });
-const server = createServer((req, res) => void app(req, res));
+// HTTPS (phones only allow the mic on https): on when `npm run cert` has made certs/.
+const certDir = process.env.CERT_DIR || './certs';
+const tls = existsSync(join(certDir, 'server.crt')) && existsSync(join(certDir, 'server.key'))
+  ? { cert: readFileSync(join(certDir, 'server.crt')), key: readFileSync(join(certDir, 'server.key')) }
+  : null;
+const httpsPort = Number(process.env.HTTPS_PORT ?? 3443);
+// The phone downloads the local CA's certificate (public, safe to share) to trust our https. Never the keys.
+const caFile = join(certDir, 'ca.crt');
+const handle = (req: IncomingMessage, res: ServerResponse) => {
+  if (req.method === 'GET' && req.url === '/ca.crt' && existsSync(caFile)) {
+    res.writeHead(200, { 'Content-Type': 'application/x-x509-ca-cert', 'Content-Disposition': 'attachment; filename="voice-khata-ca.crt"' });
+    res.end(readFileSync(caFile));
+    return;
+  }
+  void app(req, res);
+};
+const server = createServer(handle);
+const httpsServer = tls ? createHttpsServer(tls, handle) : null;
+httpsServer?.on('error', (e: NodeJS.ErrnoException) => {
+  console.error(e.code === 'EADDRINUSE' ? `HTTPS port ${httpsPort} is already in use; https is off (set HTTPS_PORT to another port).` : `HTTPS failed: ${e.message}`);
+});
 server.on('error', (e: NodeJS.ErrnoException) => {
   if (e.code === 'EADDRINUSE') {
     console.error(`\nPort ${port} is already in use — Voice Khata (or another program) is already running.\n`
@@ -59,10 +85,16 @@ server.on('error', (e: NodeJS.ErrnoException) => {
 });
 const backupDir = process.env.BACKUP_DIR || './backups';
 const stopBackups = scheduleBackups(db, backupDir, log, Number(process.env.BACKUP_KEEP) || 30);
+httpsServer?.listen(httpsPort);
 server.listen(port, () => {
+  const lan = Object.entries(networkInterfaces()).filter(([name]) => !/^(docker|br-|veth|virbr|tailscale)/.test(name))
+    .flatMap(([, l]) => l ?? [])
+    .filter((a) => a.family === 'IPv4' && !a.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)).map((a) => a.address);
   console.log(`Voice Khata listening on http://localhost:${port}  (AI drafts: ${anthropic ? `Claude ${claudeModel}` : localModel ? `local ${localModel.model} at ${localModel.url}` : 'offline rules'}; speech: ${transcriber ? transcriber.label : 'browser'})`);
+  if (httpsServer) console.log(`  On your phone (same Wi-Fi), with the mic: ${lan.map((ip) => `https://${ip}:${httpsPort}`).join('  ') || `https://<this computer's IP>:${httpsPort}`}`);
+  else console.log(`  Phone mic needs https: run  npm run cert  once, then restart.`);
 });
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(sig, () => { stopBackups(); server.close(() => { db.close(); process.exit(0); }); });
+  process.on(sig, () => { stopBackups(); httpsServer?.close(); server.close(() => { db.close(); process.exit(0); }); });
 }

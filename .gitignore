@@ -7,3 +7,4 @@ stt/.venv/
 __pycache__/
 backups/
 *.before-restore-*
+certs/
