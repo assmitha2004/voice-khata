@@ -14,7 +14,8 @@
     "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/server/main.ts",
     "restore": "node --disable-warning=ExperimentalWarning scripts/restore.ts",
     "backup": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/backup.ts",
-    "cert": "node --disable-warning=ExperimentalWarning scripts/cert.ts"
+    "cert": "node --disable-warning=ExperimentalWarning scripts/cert.ts",
+    "autostart": "node --disable-warning=ExperimentalWarning scripts/autostart.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",

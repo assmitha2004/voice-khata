@@ -16,6 +16,31 @@ export interface LocalModel {
 
 const JSON_SCHEMA = z.toJSONSchema(FieldsSchema);
 
+/**
+ * Load the model into memory in the background when the app starts, so the first question of the day
+ * isn't the slow one. Waits for Ollama to come up (it may start at the same moment, e.g. at boot).
+ */
+export async function warmLocalModel(m: LocalModel, log: (s: string) => void, tries = 30): Promise<boolean> {
+  for (let i = 0; i < tries; i++) {
+    try {
+      const r = await fetch(`${m.url.replace(/\/$/, '')}/api/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        // No messages: Ollama just loads the model and keeps it loaded.
+        body: JSON.stringify({ model: m.model, messages: [], keep_alive: '60m' }),
+        signal: AbortSignal.timeout(180_000),
+      });
+      if (r.ok) { log(`local AI ready: ${m.model}`); return true; }
+      log(`local AI warm-up: Ollama said ${r.status} ${(await r.text()).slice(0, 200)}`);
+      return false; // e.g. model not downloaded: retrying won't help
+    } catch {
+      await new Promise((res) => setTimeout(res, 2000)); // Ollama not up yet
+    }
+  }
+  log(`local AI warm-up: Ollama not reachable at ${m.url}; drafts use the offline rules until it is.`);
+  return false;
+}
+
 /** One structured-output call to Ollama; the reply must match `schema` or this throws. */
 export async function ollamaJson<T>(m: LocalModel, system: string, user: string, schema: z.ZodType<T>, jsonSchema: object = z.toJSONSchema(schema)): Promise<{ value: T; usage: ExtractUsage }> {
   const started = Date.now();

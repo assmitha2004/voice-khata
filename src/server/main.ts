@@ -24,6 +24,7 @@ import { openDb } from '../db.ts';
 import { createApp } from './app.ts';
 import { scheduleBackups } from '../backup.ts';
 import { MODEL, MODELS } from '../parse/index.ts';
+import { warmLocalModel } from '../parse/local.ts';
 import { SARVAM_MODES, localTranscriber, sarvamTranscriber, type SarvamMode, type Transcriber } from './stt.ts';
 
 const port = Number(process.env.PORT ?? 3000);
@@ -86,6 +87,7 @@ server.on('error', (e: NodeJS.ErrnoException) => {
 const backupDir = process.env.BACKUP_DIR || './backups';
 const stopBackups = scheduleBackups(db, backupDir, log, Number(process.env.BACKUP_KEEP) || 30);
 httpsServer?.listen(httpsPort);
+if (localModel && process.env.OLLAMA_WARMUP !== '0') void warmLocalModel(localModel, log);
 server.listen(port, () => {
   const lan = Object.entries(networkInterfaces()).filter(([name]) => !/^(docker|br-|veth|virbr|tailscale)/.test(name))
     .flatMap(([, l]) => l ?? [])

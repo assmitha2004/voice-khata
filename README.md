@@ -57,6 +57,15 @@ Either way the AI only suggests; the same checks run on its output, and gaps it 
 
 **Smart replies.** With an AI model set up, answers to questions (*evlo tharanum?*, *bill anuppu*) are also worded by the AI, e.g. *"ரவி அண்ணா ₹310 தரணும். அரிசிக்கு ₹250 கொடுத்தாரு, பால் ₹60 இன்னும் பாக்கி."* The AI never sees or writes a number: it gets labels (`{balance}`, `{item1}`, `{pay1_amount}`…) and the account line by line, writes the sentence with labels, and `src/parse/reply.ts` fills in the ledger's values. The reply is thrown away (the fixed reply stays) if it has a digit, a number word, a currency word, an unknown label, says "only", ties a payment to the wrong item, or leaves out the balance. The fixed reply shows at once; the AI's replaces it when ready (✨). Replies are spoken when the mic was used, or always with *Read answers aloud* in Settings.
 
+## Start by itself when the computer turns on (Linux)
+`npm run autostart` installs two systemd *user* services (no admin password): **voice-khata** (the app) and, when `.env` uses `OLLAMA_MODEL`, **voice-khata-ollama** (the local AI). They start when the computer starts (even before logging in) and restart by themselves within 10 s if they crash. On start the app loads the AI model into memory, so the first question of the day isn't slow.
+- Status and recent log: `npm run autostart -- status`. Live log: `journalctl --user -u voice-khata -f`.
+- After changing `.env`: `systemctl --user restart voice-khata`.
+- Stop or start by hand: `systemctl --user stop voice-khata` / `start`.
+- Remove auto-start: `npm run autostart -- remove` (records untouched).
+- If you upgrade Node (nvm), run `npm run autostart` again: the service remembers the exact Node path.
+- Don't also run `npm start` while the service is running: both want port 3000.
+
 ## Use it on your phone (HTTPS, so the mic works)
 Phones only allow the microphone on `https://` pages (or `localhost`), so `http://192.168.x.x:3000` opens but voice won't start. One-time setup:
 1. On the computer: `npm run cert`. This makes `certs/` (git-ignored): a small **Voice Khata local CA** and a certificate for this computer's Wi-Fi address. The CA is limited by *name constraints*: it can only vouch for private network addresses (192.168.x, 10.x, 172.16–31.x, Tailscale 100.64/10), `localhost` and `*.local`, never for real websites, so installing it can't be used to spy on your other browsing.
