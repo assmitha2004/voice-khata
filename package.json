@@ -11,7 +11,9 @@
     "typecheck": "tsc -p .",
     "parse": "node --disable-warning=ExperimentalWarning scripts/try-parse.ts",
     "compare-models": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/compare-models.ts",
-    "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/server/main.ts"
+    "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/server/main.ts",
+    "restore": "node --disable-warning=ExperimentalWarning scripts/restore.ts",
+    "backup": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/backup.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",

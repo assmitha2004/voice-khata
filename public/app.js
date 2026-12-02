@@ -45,6 +45,24 @@ function h(tag, attrs, ...kids) {
 
 class NetError extends Error {}
 
+/** Download a file that needs the shop key (so a plain link won't do): fetch it, then save it. */
+async function download(path) {
+  try {
+    const res = await fetch(path, { headers: { authorization: `Bearer ${state.token}` } });
+    if (!res.ok) throw new Error(res.statusText);
+    const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'voice-khata';
+    const url = URL.createObjectURL(await res.blob());
+    const a = h('a', { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    toast(t('downloaded', { name }));
+  } catch (e) {
+    toast(t('error', { msg: e.message || t('offline') }));
+  }
+}
+
 async function api(method, path, body) {
   let res;
   try {
@@ -235,6 +253,14 @@ function renderSettings() {
           localStorage.setItem(LS.speak, state.speakAnswers ? '1' : '0');
         } }),
         ' ', t('speakSetting'))),
+    // Keep a copy of the records anywhere (phone, Google Drive, email), or open them in Excel.
+    h('div', { class: 'card' },
+      h('h2', {}, t('yourRecords')),
+      h('p', { class: 'hint' }, t('recordsHint')),
+      h('div', { class: 'actions wrap' },
+        h('button', { class: 'btn primary', onclick: () => download('/api/export/backup.json') }, '⬇ ', t('downloadBackup')),
+        h('button', { class: 'btn', onclick: () => download('/api/export/customers.csv') }, '⬇ ', t('excelCustomers')),
+        h('button', { class: 'btn', onclick: () => download('/api/export/entries.csv') }, '⬇ ', t('excelEntries')))),
     h('div', { class: 'actions' }, h('button', { class: 'btn credit grow', onclick: () => logout(true) }, t('logout'))),
   );
 }

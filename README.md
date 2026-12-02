@@ -57,6 +57,12 @@ Either way the AI only suggests; the same checks run on its output, and gaps it 
 
 **Smart replies.** With an AI model set up, answers to questions (*evlo tharanum?*, *bill anuppu*) are also worded by the AI, e.g. *"ரவி அண்ணா ₹310 தரணும். அரிசிக்கு ₹250 கொடுத்தாரு, பால் ₹60 இன்னும் பாக்கி."* The AI never sees or writes a number: it gets labels (`{balance}`, `{item1}`, `{pay1_amount}`…) and the account line by line, writes the sentence with labels, and `src/parse/reply.ts` fills in the ledger's values. The reply is thrown away (the fixed reply stays) if it has a digit, a number word, a currency word, an unknown label, says "only", ties a payment to the wrong item, or leaves out the balance. The fixed reply shows at once; the AI's replaces it when ready (✨). Replies are spoken when the mic was used, or always with *Read answers aloud* in Settings.
 
+## Backups and Excel
+- **Automatic daily backup** of the whole notebook into `backups/khata-YYYY-MM-DD.db` (India date). Each copy is checked (SQLite integrity check + same number of customers and entries as the live notebook) before it replaces anything; the last 30 days are kept. Set `BACKUP_DIR` to a folder on **another disk, USB drive or a synced folder** (Google Drive / Dropbox) so a disk failure can't take both. `BACKUP_KEEP` changes how many days are kept.
+- **Back up now:** `npm run backup`.
+- **Restore:** stop the app (Ctrl+C), then `npm run restore -- backups/khata-2026-12-01.db`. The current notebook is kept as `khata.db.before-restore-…`, so restoring never loses anything. `npm run restore` alone lists the backups.
+- **In the app, Settings → Your records:** *Backup (all records)* downloads the shop's complete records as one file; *Excel: customers & dues* and *Excel: all entries* download CSV files that open in Excel or Google Sheets (Tamil shows correctly; undone entries are marked).
+
 ## Speech-to-text with Sarvam AI (recommended)
 By default the browser turns speech into text. For better Tamil, the server can use **Sarvam AI** (`saaras:v4`), a speech-to-text API built for Indian languages:
 

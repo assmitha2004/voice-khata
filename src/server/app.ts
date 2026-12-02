@@ -16,6 +16,8 @@ import { smartReplyFor, factsFor, planLastPayment, planLastPurchase, planPeriod,
 import { addressProblems, splitAddress, joinAddress, mobileNumber } from '../parse/address.ts';
 import { SHOP_ASKS, ASKS, PERIODS, type Ask, type Period } from '../parse/asks.ts';
 import { lastPayment, lastPurchase, periodTotals, topDebtors, type LedgerLine } from '../queries.ts';
+import { customersCsv, entriesCsv, shopExport } from '../export.ts';
+import { istDate } from '../backup.ts';
 import { upiPayLink } from '../upi.ts';
 import { SttError, localTranscriber, loudestRms, MIN_SPEECH_RMS, type Transcriber } from './stt.ts';
 
@@ -253,6 +255,16 @@ export function createApp(opts: AppOptions) {
     });
     return [200, r];
   });
+
+  // ---------- the shop's own data, to keep or open in Excel ----------
+  const stamp = () => istDate();
+  const shopSlug = (s: Shop) => s.name.normalize('NFKD').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'shop';
+  route('GET', /^\/api\/export\/(customers|entries)\.csv$/, true, ({ shop, params }) => {
+    const csv = params[0] === 'customers' ? customersCsv(db, shop!.id) : entriesCsv(db, shop!.id);
+    return [200, new FileReply(csv, 'text/csv; charset=utf-8', `${shopSlug(shop!)}-${params[0]}-${stamp()}.csv`)];
+  });
+  route('GET', /^\/api\/export\/backup\.json$/, true, ({ shop }) =>
+    [200, new FileReply(JSON.stringify(shopExport(db, shop!.id), null, 1), 'application/json; charset=utf-8', `${shopSlug(shop!)}-backup-${stamp()}.json`)]);
 
   route('GET', /^\/api\/customers\/(\d+)\/bill$/, true, ({ shop, params }) => {
     const c = customerOf(shop!, params[0]!);
@@ -535,8 +547,26 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   catch { throw new HttpError(400, 'INVALID_JSON', 'body is not valid JSON'); }
 }
 
+/** A file to download (CSV, backup) instead of a JSON reply. */
+export class FileReply {
+  readonly body: string; readonly type: string; readonly filename: string;
+  constructor(body: string, type: string, filename: string) { this.body = body; this.type = type; this.filename = filename; }
+}
+
 function send(res: ServerResponse, status: number, payload: unknown, isPublic = false): void {
   if (res.headersSent) return;
+  if (payload instanceof FileReply) {
+    const buf = Buffer.from(payload.body, 'utf8');
+    res.writeHead(status, {
+      'Content-Type': payload.type,
+      'Content-Length': buf.length,
+      'Content-Disposition': `attachment; filename="${payload.filename}"`,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(buf);
+    return;
+  }
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',

@@ -1,6 +1,8 @@
 // Start the Voice Khata server:  npm start
 //   PORT            (default 3000)
 //   DATABASE_PATH   (default ./khata.db)
+//   BACKUP_DIR      daily checked backups, last 30 kept (default ./backups; put it on another disk/USB/synced folder)
+//   BACKUP_KEEP     how many daily backups to keep (default 30)
 //   PUBLIC_URL      base URL for customer links (default http://localhost:PORT)
 //   ANTHROPIC_API_KEY  optional; without it drafts use the offline rules
 //   SARVAM_API_KEY  optional; server speech-to-text with Sarvam AI (recommended for Tamil)
@@ -14,6 +16,7 @@ import { createServer } from 'node:http';
 import Anthropic from '@anthropic-ai/sdk';
 import { openDb } from '../db.ts';
 import { createApp } from './app.ts';
+import { scheduleBackups } from '../backup.ts';
 import { MODEL, MODELS } from '../parse/index.ts';
 import { SARVAM_MODES, localTranscriber, sarvamTranscriber, type SarvamMode, type Transcriber } from './stt.ts';
 
@@ -54,10 +57,12 @@ server.on('error', (e: NodeJS.ErrnoException) => {
   }
   throw e;
 });
+const backupDir = process.env.BACKUP_DIR || './backups';
+const stopBackups = scheduleBackups(db, backupDir, log, Number(process.env.BACKUP_KEEP) || 30);
 server.listen(port, () => {
   console.log(`Voice Khata listening on http://localhost:${port}  (AI drafts: ${anthropic ? `Claude ${claudeModel}` : localModel ? `local ${localModel.model} at ${localModel.url}` : 'offline rules'}; speech: ${transcriber ? transcriber.label : 'browser'})`);
 });
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(sig, () => server.close(() => { db.close(); process.exit(0); }));
+  process.on(sig, () => { stopBackups(); server.close(() => { db.close(); process.exit(0); }); });
 }

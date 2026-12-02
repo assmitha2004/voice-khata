@@ -5,3 +5,5 @@ node_modules/
 .env
 stt/.venv/
 __pycache__/
+backups/
+*.before-restore-*
