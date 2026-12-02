@@ -151,3 +151,22 @@ details summary { cursor: pointer; color: var(--muted); padding: 8px 0; }
 .house-street .street { flex: 1; }
 .hint { font-size: .85rem; opacity: .75; margin: 4px 0 8px; }
 .actions.wrap { flex-wrap: wrap; }
+
+/* PIN lock */
+.lock { position: fixed; inset: 0; z-index: 1000; background: #0f5132; color: #fff; display: flex; align-items: center; justify-content: center; }
+.lock-inner { width: min(340px, 92vw); text-align: center; }
+.lock-shop { opacity: .85; margin-bottom: 8px; }
+.pin-dots { display: flex; gap: 14px; justify-content: center; margin: 18px 0 8px; }
+.pin-dots span { width: 16px; height: 16px; border-radius: 50%; border: 2px solid #fff; }
+.pin-dots span.on { background: #fff; }
+.pin-msg { min-height: 1.4em; color: #ffd6d6; }
+.pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 8px; }
+.pin-key { font-size: 1.6rem; padding: 16px 0; border-radius: 50%; aspect-ratio: 1; border: 0; background: rgba(255,255,255,.14); color: #fff; }
+.pin-key:active { background: rgba(255,255,255,.3); }
+.pin-key.small { font-size: .85rem; background: transparent; }
+.lock.shake .pin-dots { animation: shake .35s; }
+@keyframes shake { 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
+.pin-form label { display: block; margin: 8px 0; }
+.lock h2 { color: #fff; }
+.pin-pad { justify-items: center; }
+.pin-key { width: min(84px, 24vw); padding: 0; min-width: 0; }

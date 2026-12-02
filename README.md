@@ -57,6 +57,9 @@ Either way the AI only suggests; the same checks run on its output, and gaps it 
 
 **Smart replies.** With an AI model set up, answers to questions (*evlo tharanum?*, *bill anuppu*) are also worded by the AI, e.g. *"ரவி அண்ணா ₹310 தரணும். அரிசிக்கு ₹250 கொடுத்தாரு, பால் ₹60 இன்னும் பாக்கி."* The AI never sees or writes a number: it gets labels (`{balance}`, `{item1}`, `{pay1_amount}`…) and the account line by line, writes the sentence with labels, and `src/parse/reply.ts` fills in the ledger's values. The reply is thrown away (the fixed reply stays) if it has a digit, a number word, a currency word, an unknown label, says "only", ties a payment to the wrong item, or leaves out the balance. The fixed reply shows at once; the AI's replaces it when ready (✨). Replies are spoken when the mic was used, or always with *Read answers aloud* in Settings.
 
+## PIN lock
+Settings → **PIN lock** sets a 4–6 digit PIN for this phone. The app then asks for it when it opens and after 1–30 minutes unused (you choose), so staff, children or customers at the counter can't add or undo entries. The PIN never leaves the phone and is stored only as a salted PBKDF2 hash. After 5 wrong tries the phone makes you wait 30 s, then longer each time. **Forgot the PIN?** Tap *Forgot?* on the lock screen: it logs out, and you log back in with the shop key (no records are lost; they live on the server). Keep the shop key written down somewhere safe.
+
 ## Backups and Excel
 - **Automatic daily backup** of the whole notebook into `backups/khata-YYYY-MM-DD.db` (India date). Each copy is checked (SQLite integrity check + same number of customers and entries as the live notebook) before it replaces anything; the last 30 days are kept. Set `BACKUP_DIR` to a folder on **another disk, USB drive or a synced folder** (Google Drive / Dropbox) so a disk failure can't take both. `BACKUP_KEEP` changes how many days are kept.
 - **Back up now:** `npm run backup`.

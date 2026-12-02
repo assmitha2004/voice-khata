@@ -4,8 +4,9 @@
 import { rupeesToPaise, paiseToInput, formatPaise, niceName, newKey, shortDate, portionPaise, spokenRupees } from './lib.js';
 import { makeT } from './i18n.js';
 import { startRecording } from './recorder.js';
+import { pinInfo, setPin, clearPin, checkPin, validPin } from './pin.js';
 
-const LS = { token: 'vk.token', lang: 'vk.lang', queue: 'vk.queue', speak: 'vk.speak' };
+const LS = { token: 'vk.token', lang: 'vk.lang', queue: 'vk.queue', speak: 'vk.speak', lockAfter: 'vk.lockAfter' };
 const state = {
   token: localStorage.getItem(LS.token),
   lang: localStorage.getItem(LS.lang) || (navigator.language?.startsWith('ta') ? 'ta' : 'en'),
@@ -17,6 +18,9 @@ const state = {
   serverSpeech: false,   // true: record audio and transcribe on our server (Sarvam or IndicConformer)
   sheet: null,           // the draft being confirmed
   speakAnswers: localStorage.getItem(LS.speak) === '1', // read answers aloud (shopkeeper's choice)
+  locked: !!pinInfo(),   // PIN lock: locked when the app opens, and after being left alone
+  lockAfter: Number(localStorage.getItem(LS.lockAfter)) || 5, // minutes
+  pinForm: null,         // Settings: 'set' | 'change' | 'remove'
 };
 const t = makeT(() => state.lang);
 const $app = document.getElementById('app');
@@ -149,6 +153,7 @@ function render() {
   else if (route === '/settings') renderSettings();
   else renderHome();
   if (route !== '/settings') renderDock();
+  if (state.locked) showLock();
 }
 
 function header(title, back = false) {
@@ -253,6 +258,7 @@ function renderSettings() {
           localStorage.setItem(LS.speak, state.speakAnswers ? '1' : '0');
         } }),
         ' ', t('speakSetting'))),
+    pinCard(),
     // Keep a copy of the records anywhere (phone, Google Drive, email), or open them in Excel.
     h('div', { class: 'card' },
       h('h2', {}, t('yourRecords')),
@@ -263,6 +269,127 @@ function renderSettings() {
         h('button', { class: 'btn', onclick: () => download('/api/export/entries.csv') }, '⬇ ', t('excelEntries')))),
     h('div', { class: 'actions' }, h('button', { class: 'btn credit grow', onclick: () => logout(true) }, t('logout'))),
   );
+}
+
+// ---------- PIN lock ----------
+
+let lastActive = Date.now();
+let hiddenAt = 0;
+for (const ev of ['pointerdown', 'keydown', 'touchstart']) document.addEventListener(ev, () => { lastActive = Date.now(); }, { capture: true, passive: true });
+const lockDue = (since) => !!pinInfo() && !!state.token && !state.locked && Date.now() - since > state.lockAfter * 60_000;
+setInterval(() => { if (lockDue(lastActive)) lock(); }, 15_000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (hiddenAt && lockDue(hiddenAt)) lock();
+});
+
+function lock() {
+  state.locked = true;
+  if (state.listening) rec?.stop();
+  if (recording) toggleServerMic();
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  showLock();
+}
+
+/** Full-screen keypad over everything (an open card stays underneath, untouched, for after unlocking). */
+function showLock() {
+  document.getElementById('lock')?.remove();
+  const info = pinInfo();
+  if (!state.locked || !state.token || !info) { state.locked = false; return; }
+  let typed = '', busy = false;
+  const dots = h('div', { class: 'pin-dots', 'aria-hidden': 'true' });
+  const msg = h('p', { class: 'pin-msg', role: 'alert' });
+  const draw = () => dots.replaceChildren(...Array.from({ length: info.length }, (_, i) => h('span', { class: i < typed.length ? 'on' : '' })));
+  const press = async (d) => {
+    if (busy) return;
+    if (d === 'del') typed = typed.slice(0, -1);
+    else if (typed.length < info.length) typed += d;
+    draw();
+    if (typed.length < info.length) return;
+    busy = true;
+    const r = await checkPin(typed);
+    busy = false;
+    typed = '';
+    draw();
+    if (r.ok) {
+      state.locked = false;
+      lastActive = Date.now();
+      el.remove();
+      document.removeEventListener('keydown', onKey, true);
+      return;
+    }
+    msg.textContent = r.waitMs > 0 ? t('pinWait', { sec: Math.ceil(r.waitMs / 1000) }) : t('pinWrong');
+    el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake');
+  };
+  const onKey = (ev) => {
+    if (!document.getElementById('lock')) return;
+    ev.stopPropagation();
+    if (/^\d$/.test(ev.key)) { ev.preventDefault(); press(ev.key); }
+    else if (ev.key === 'Backspace') { ev.preventDefault(); press('del'); }
+  };
+  document.addEventListener('keydown', onKey, true);
+  const key = (label, d, aria) => h('button', { class: 'pin-key', type: 'button', 'aria-label': aria ?? label, onclick: () => press(d) }, label);
+  const el = h('div', { id: 'lock', class: 'lock', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('pinEnter') },
+    h('div', { class: 'lock-inner' },
+      h('div', { class: 'lock-shop' }, '🔒 ', state.shop?.name ?? 'Voice Khata'),
+      h('h2', {}, t('pinEnter')),
+      dots, msg,
+      h('div', { class: 'pin-pad' },
+        ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => key(d, d)),
+        h('button', { class: 'pin-key small', type: 'button', onclick: () => {
+          if (confirm(t('pinForgot'))) { document.removeEventListener('keydown', onKey, true); logout(false); }
+        } }, t('pinForgotBtn')),
+        key('0', '0'),
+        key('⌫', 'del', t('pinDelete')))));
+  draw();
+  document.body.append(el);
+}
+
+function pinCard() {
+  const info = pinInfo();
+  const f = state.pinForm;
+  const input = (name, label) => h('label', {}, label,
+    h('input', { name, type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 6, pattern: '\\d{4,6}', required: true }));
+  const form = f && h('form', {
+    class: 'pin-form',
+    onsubmit: async (ev) => {
+      ev.preventDefault();
+      const v = (n) => ev.target.elements[n]?.value ?? '';
+      const say = (m) => { ev.target.querySelector('.hint').textContent = m; };
+      if (f !== 'set') {
+        const r = await checkPin(v('current'));
+        if (!r.ok) return say(r.waitMs > 0 ? t('pinWait', { sec: Math.ceil(r.waitMs / 1000) }) : t('pinWrong'));
+      }
+      if (f === 'remove') { clearPin(); toast(t('pinRemoved')); }
+      else {
+        if (!validPin(v('pin'))) return say(t('pinRule'));
+        if (v('pin') !== v('again')) return say(t('pinMismatch'));
+        await setPin(v('pin'));
+        toast(t('pinSaved'));
+      }
+      state.pinForm = null;
+      render();
+    },
+  },
+    f !== 'set' && input('current', t('pinCurrent')),
+    f !== 'remove' && input('pin', t('pinNew')),
+    f !== 'remove' && input('again', t('pinAgain')),
+    h('p', { class: 'hint' }),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn', type: 'button', onclick: () => { state.pinForm = null; render(); } }, t('cancel')),
+      h('button', { class: 'btn primary grow', type: 'submit' }, f === 'remove' ? t('pinRemove') : t('pinSave'))));
+  return h('div', { class: 'card' },
+    h('h2', {}, '🔒 ', t('pinTitle')),
+    h('p', { class: 'hint' }, info ? t('pinOnHint', { min: state.lockAfter }) : t('pinOffHint')),
+    form || h('div', { class: 'actions wrap' },
+      info
+        ? [h('button', { class: 'btn', onclick: () => { state.pinForm = 'change'; render(); } }, t('pinChange')),
+           h('button', { class: 'btn', onclick: () => { state.pinForm = 'remove'; render(); } }, t('pinRemove')),
+           h('button', { class: 'btn', onclick: () => lock() }, t('pinLockNow'))]
+        : h('button', { class: 'btn primary', onclick: () => { state.pinForm = 'set'; render(); } }, t('pinSet'))),
+    info && !f && h('label', {}, t('pinAfter'), ' ',
+      h('select', { onchange: (ev) => { state.lockAfter = Number(ev.target.value); localStorage.setItem(LS.lockAfter, String(state.lockAfter)); render(); } },
+        [1, 2, 5, 15, 30].map((m) => h('option', { value: m, selected: m === state.lockAfter || undefined }, t('pinMinutes', { min: m }))))));
 }
 
 function renderSetup() {
@@ -310,7 +437,9 @@ function login(token) {
 function logout(ask) {
   if (ask && !confirm(t('logoutConfirm'))) return;
   localStorage.removeItem(LS.token);
-  Object.assign(state, { token: null, shop: null, customers: [], detail: null });
+  clearPin(); // the next person logs in with the shop key and can set their own PIN
+  document.getElementById('lock')?.remove();
+  Object.assign(state, { token: null, shop: null, customers: [], detail: null, locked: false });
   location.hash = '#/';
   render();
 }
@@ -1243,7 +1372,7 @@ function toast(msg, action) {
 
 // ---------- start ----------
 
-document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && state.sheet) closeSheet(); });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && state.sheet && !state.locked) closeSheet(); });
 window.addEventListener('online', flushQueue);
 setInterval(flushQueue, 30_000);
 render();

@@ -479,6 +479,7 @@ const STATIC: Record<string, string> = {
   '/app.js': 'app.js',
   '/lib.js': 'lib.js',
   '/recorder.js': 'recorder.js',
+  '/pin.js': 'pin.js',
   '/i18n.js': 'i18n.js',
   '/style.css': 'style.css',
   '/manifest.webmanifest': 'manifest.webmanifest',
