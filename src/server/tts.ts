@@ -9,7 +9,8 @@ export class TtsError extends Error {}
 export interface Speaker {
   label: string;
   /** MP3 audio of `text` read in `lang` ('ta' or 'en'). */
-  speak(text: string, lang: 'ta' | 'en'): Promise<Uint8Array>;
+  /** pace: 0.5–1.5, slower is clearer (default from the options, else 1). */
+  speak(text: string, lang: 'ta' | 'en', pace?: number): Promise<Uint8Array>;
   /** Open a connection now, so the next reply doesn't wait for one. */
   warm?(): void;
 }
@@ -41,8 +42,9 @@ export function sarvamSpeaker(o: SarvamTtsOptions): Speaker {
   return {
     label: `Sarvam ${model} (${voice})`,
     warm: () => warmUrl(url),
-    async speak(text, lang) {
-      const key = `${lang}\n${text}`;
+    async speak(text, lang, pace) {
+      const p = Math.round((pace ?? o.pace ?? 1) * 100) / 100;
+      const key = `${lang}\n${p}\n${text}`;
       const hit = cache.get(key);
       if (hit) { cache.delete(key); cache.set(key, hit); return hit; } // most recently used goes last
 
@@ -51,7 +53,7 @@ export function sarvamSpeaker(o: SarvamTtsOptions): Speaker {
         const body = new TextEncoder().encode(JSON.stringify({
             text, model, speaker: voice,
             language_code: lang === 'ta' ? 'ta-IN' : 'en-IN',
-            pace: o.pace ?? 1,
+            pace: p,
             enable_preprocessing: true, // reads "80" and "₹" as words
             output_audio_codec: 'mp3', speech_sample_rate: 24000,
           }));

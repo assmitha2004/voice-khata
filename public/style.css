@@ -179,3 +179,11 @@ details summary { cursor: pointer; color: var(--muted); padding: 8px 0; }
 .lang-switch { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: var(--card); }
 .lang-switch button { border: 0; background: transparent; padding: 8px 12px; min-height: 40px; font: inherit; color: inherit; }
 .lang-switch button.on { background: #0f5132; color: #fff; font-weight: 600; }
+
+/* What the voice is saying, written on screen (read it, or 🔁 hear it again) */
+#caption { position: fixed; left: 50%; transform: translateX(-50%); top: calc(12px + env(safe-area-inset-top)); z-index: 30; display: flex; gap: 10px; align-items: center; width: min(560px, calc(100vw - 32px)); padding: 12px 12px 12px 16px; border-radius: var(--radius); background: var(--card); color: var(--ink); border: 2px solid var(--line); box-shadow: 0 6px 18px rgba(0,0,0,.18); font-size: 1.05rem; line-height: 1.4; }
+#caption[hidden] { display: none; }
+#caption.speaking { border-color: var(--brand); }
+#caption .caption-text { flex: 1; }
+#caption .caption-icon { font-size: 1.2rem; }
+#caption .caption-again { min-width: 44px; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); font-size: 1.2rem; }

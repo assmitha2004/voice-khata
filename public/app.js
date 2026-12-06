@@ -6,7 +6,7 @@ import { makeT } from './i18n.js';
 import { startRecording } from './recorder.js';
 import { pinInfo, setPin, clearPin, checkPin, validPin } from './pin.js';
 
-const LS = { token: 'vk.token', lang: 'vk.lang', queue: 'vk.queue', speak: 'vk.speak', lockAfter: 'vk.lockAfter', handsFree: 'vk.handsFree' };
+const LS = { token: 'vk.token', lang: 'vk.lang', queue: 'vk.queue', speak: 'vk.speak', lockAfter: 'vk.lockAfter', handsFree: 'vk.handsFree', pace: 'vk.pace' };
 const state = {
   token: localStorage.getItem(LS.token),
   lang: localStorage.getItem(LS.lang) || (navigator.language?.startsWith('ta') ? 'ta' : 'en'),
@@ -19,7 +19,8 @@ const state = {
   sheet: null,           // the draft being confirmed
   speakAnswers: localStorage.getItem(LS.speak) === '1', // read answers aloud (shopkeeper's choice)
   handsFree: localStorage.getItem(LS.handsFree) !== '0', // after a mic entry is read back, listen for sari / venda (on unless turned off)
-  voiceMode: false,      // end-to-end voice: after every turn the mic opens again by itself, until "போதும்"
+  voiceMode: false,
+  pace: Number(localStorage.getItem(LS.pace)) || 0.8, // how fast replies are spoken (0.8 = slow and clear)      // end-to-end voice: after every turn the mic opens again by itself, until "போதும்"
   locked: !!pinInfo(),   // PIN lock: locked when the app opens, and after being left alone
   lockAfter: Number(localStorage.getItem(LS.lockAfter)) || 5, // minutes
   pinForm: null,         // Settings: 'set' | 'change' | 'remove'
@@ -269,7 +270,16 @@ function renderSettings() {
           state.handsFree = ev.target.checked;
           localStorage.setItem(LS.handsFree, state.handsFree ? '1' : '0');
         } }),
-        ' ', t('handsFreeSetting'))),
+        ' ', t('handsFreeSetting')),
+      h('div', { class: 'field' },
+        h('div', { class: 'label' }, t('voiceSpeed')),
+        h('div', { class: 'chips' }, [[0.7, 'speedSlower'], [0.8, 'speedSlow'], [0.9, 'speedMedium'], [1, 'speedNormal']].map(([v, k]) =>
+          h('button', { class: 'chip' + (state.pace === v ? ' sel' : ''), type: 'button', 'data-voice': '1', onclick: () => {
+            state.pace = v;
+            localStorage.setItem(LS.pace, String(v));
+            render();
+            speak(t('speedSample'));
+          } }, t(k)))))),
     pinCard(),
     // Keep a copy of the records anywhere (phone, Google Drive, email), or open them in Excel.
     h('div', { class: 'card' },
@@ -470,6 +480,25 @@ function onHeard(text) {
   if (target) target(text); else makeDraft(text, true);
 }
 
+// ---------- touching the screen means "I'm using my hands": stop talking and listening ----------
+
+let touchedAt = 0;
+document.addEventListener('pointerdown', (ev) => {
+  if (ev.target.closest?.('[data-voice]')) return; // mic, voice mode, read aloud, say again
+  if (!speaking && !state.listening && !recording && !voiceTarget) return;
+  touchedAt = Date.now();
+  hush();
+  const inCard = !!ev.target.closest?.('.sheet');
+  if (state.sheet && inCard) state.sheet.fromMic = false; // this card is finished by hand, silently
+  if (!inCard && state.voiceMode) stopVoiceMode(true);
+  // Stop the mic and throw away what it heard.
+  voiceTarget = () => { voiceTarget = null; };
+  if (recording) recording.stop();
+  else if (state.listening) rec?.abort();
+  else if (!state.busy) voiceTarget = null;
+  clearListeningFlags();
+}, { capture: true });
+
 // ---------- voice mode: the whole job by voice, no taps ----------
 
 let misses = 0; // listens in a row that heard nothing
@@ -544,7 +573,7 @@ function voiceEnded() {
   const was = voiceTarget;
   voiceTarget = null;
   if (was) clearListeningFlags();
-  if (!state.voiceMode) return;
+  if (!state.voiceMode || Date.now() - touchedAt < 3000) return;
   // Voice mode: nobody answered. Ask again once; twice in a row, switch voice mode off (saves battery and credit).
   if (++misses >= 2) { stopVoiceMode(); return; }
   const s = state.sheet;
@@ -566,7 +595,7 @@ function askToConfirm(s, text) {
 }
 
 /** Answers are listened for by themselves: voice mode, or a mic entry with hands-free on. */
-const handsFreeFor = (s) => state.voiceMode || (state.handsFree && !!s?.fromMic);
+const handsFreeFor = (s) => !!s?.fromMic && (state.voiceMode || state.handsFree);
 
 function listenYesNo(s, tries) {
   yesNoThen(s, tries, {
@@ -658,9 +687,9 @@ function dropListening() {
 function renderDock() {
   mount(h('div', { class: 'dock' }, h('div', { class: 'dock-inner' },
     h('div', { class: 'live', id: 'live' }),
-    h('button', { class: 'mic', id: 'mic', 'aria-label': t('tapToSpeak'), onclick: toggleMic }, '🎤'),
+    h('button', { class: 'mic', id: 'mic', 'data-voice': '1', 'aria-label': t('tapToSpeak'), onclick: toggleMic }, '🎤'),
     h('div', { class: 'mic-label', id: 'micLabel' }),
-    h('button', { class: 'btn voice-mode', id: 'voiceModeBtn', type: 'button', onclick: () => state.voiceMode ? stopVoiceMode() : startVoiceMode() }),
+    h('button', { class: 'btn voice-mode', id: 'voiceModeBtn', type: 'button', 'data-voice': '1', onclick: () => state.voiceMode ? stopVoiceMode() : startVoiceMode() }),
     h('form', {
       class: 'typebar',
       onsubmit: (ev) => {
@@ -884,6 +913,37 @@ async function sendText(text, phone) {
   window.open(`https://wa.me/${to}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
 }
 
+// ---------- captions: what the voice is saying, on screen (with "say again") ----------
+
+let captionTimer = 0;
+let lastSaid = '';
+
+function showCaption(text) {
+  lastSaid = text;
+  let el = document.getElementById('caption');
+  if (!el) {
+    el = h('div', { id: 'caption', role: 'status', 'aria-live': 'polite' },
+      h('span', { class: 'caption-icon', 'aria-hidden': 'true' }, '🔊'),
+      h('span', { class: 'caption-text' }),
+      h('button', { type: 'button', class: 'caption-again', 'data-voice': '1', 'aria-label': t('sayAgainBtn'), onclick: () => speak(lastSaid) }, '🔁'));
+    document.body.append(el);
+  }
+  clearTimeout(captionTimer);
+  el.querySelector('.caption-text').textContent = text;
+  el.querySelector('.caption-again').setAttribute('aria-label', t('sayAgainBtn'));
+  el.classList.add('speaking');
+  el.hidden = false;
+}
+
+/** Keep the words up for a few seconds after the voice stops, so they can be read (or replayed). */
+function captionDone() {
+  const el = document.getElementById('caption');
+  if (!el) return;
+  el.classList.remove('speaking');
+  clearTimeout(captionTimer);
+  captionTimer = setTimeout(() => { el.hidden = true; }, 6000);
+}
+
 // What is being said now: a token, so a reply that arrives after hush() or a newer speak() stays silent.
 let speaking = null;
 let player = null; // <audio> playing the server voice
@@ -896,7 +956,8 @@ function speak(text, onEnd) {
   hush();
   const me = {};
   speaking = me;
-  const done = () => { if (speaking === me) { speaking = null; onEnd?.(); } };
+  showCaption(text);
+  const done = () => { if (speaking === me) { speaking = null; captionDone(); onEnd?.(); } };
   if (state.serverVoice) serverSpeak(text, me, done).catch(() => { if (speaking === me) deviceSpeak(text, me, done); });
   else deviceSpeak(text, me, done);
 }
@@ -905,7 +966,7 @@ async function serverSpeak(text, me, done) {
   const res = await fetch('/api/speak', {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${state.token}` },
-    body: JSON.stringify({ text: text.slice(0, 1000), lang: state.lang === 'ta' ? 'ta' : 'en' }),
+    body: JSON.stringify({ text: text.slice(0, 1000), lang: state.lang === 'ta' ? 'ta' : 'en', pace: state.pace }),
   });
   if (!res.ok) throw new Error(String(res.status));
   const url = URL.createObjectURL(await res.blob());
@@ -920,12 +981,14 @@ function deviceSpeak(text, me, done) {
   if (!('speechSynthesis' in window)) { toast(t('noVoiceOut')); done(); return; }
   const u = new SpeechSynthesisUtterance(text);
   u.lang = state.lang === 'ta' ? 'ta-IN' : 'en-IN';
+  u.rate = state.pace;
   u.onend = done; // done() ignores it if this was cut off
   me.u = u; // keep it referenced so Chrome still fires 'end'
   speechSynthesis.speak(u);
 }
 
 function hush() {
+  if (speaking) captionDone();
   speaking = null;
   if (player) { player.pause(); player = null; }
   if ('speechSynthesis' in window) speechSynthesis.cancel();
@@ -1021,7 +1084,7 @@ function openAnswer(a, fromMic = false) {
       lines.length > 0 && h('ul', { class: 'answer-lines' }, lines.map((l) => h('li', {}, l))),
       b.balancePaise > 0 && h('p', { class: 'total' }, t('totalToPay', { amount: formatPaise(b.balancePaise) })),
       h('div', { class: 'actions' },
-        h('button', { class: 'btn', type: 'button', onclick: () => speak(say.text ?? (mine ? joinTwo(mine, balanceTwo(acc.customer.name, b.balancePaise)).say : spokenBill(acc.customer.name, b))) }, t('readAloud')),
+        h('button', { class: 'btn', type: 'button', 'data-voice': '1', onclick: () => speak(say.text ?? (mine ? joinTwo(mine, balanceTwo(acc.customer.name, b.balancePaise)).say : spokenBill(acc.customer.name, b))) }, t('readAloud')),
         h('button', { class: 'btn' + (a.mode === 'bill' ? ' primary' : ''), type: 'button', onclick: () => sendText(billMessage(acc.customer, b), acc.customer.phone) }, t('sendBill')),
         h('button', { class: 'btn', type: 'button', onclick: () => { closeSheet(); go('/c/' + acc.customer.id); } }, t('ansOpen'))));
   };
@@ -1037,7 +1100,7 @@ function openAnswer(a, fromMic = false) {
     shop?.node,
     a.accounts.map(accountCard),
     h('div', { class: 'actions' },
-      shop && h('button', { class: 'btn', type: 'button', onclick: () => speak(say.text ?? shop.say) }, t('readAloud')),
+      shop && h('button', { class: 'btn', type: 'button', 'data-voice': '1', onclick: () => speak(say.text ?? shop.say) }, t('readAloud')),
       h('button', { class: 'btn primary grow', type: 'button', onclick: closeSheet }, t('ansDone'))));
   const backdrop = h('div', { class: 'backdrop', onclick: (ev) => { if (ev.target === backdrop) closeSheet(); } }, sheet);
   document.body.append(backdrop);
@@ -1224,7 +1287,7 @@ function openReceipt(customer, bill, paidPaise, fromMic = false) {
       h('p', { class: 'total' }, t('receiptPaid', { amount: formatPaise(paidPaise) })),
       h('p', {}, t('receiptSettled'))),
     h('div', { class: 'actions' },
-      h('button', { class: 'btn', type: 'button', onclick: () => speak(say) }, t('readAloud')),
+      h('button', { class: 'btn', type: 'button', 'data-voice': '1', onclick: () => speak(say) }, t('readAloud')),
       h('button', { class: 'btn', type: 'button', onclick: () => sendText(text, customer.phone) }, t('sendReceipt')),
       h('button', { class: 'btn primary grow', type: 'button', onclick: closeSheet }, t('ansDone'))));
   const backdrop = h('div', { class: 'backdrop', onclick: (ev) => { if (ev.target === backdrop) closeSheet(); } }, sheet);
@@ -1272,7 +1335,7 @@ function renderSheet() {
       sameName && h('form', { class: 'inline', onsubmit: (ev) => { ev.preventDefault(); pickByPhone(s.phoneQuery); } },
         h('input', { value: s.phoneQuery, type: 'tel', inputmode: 'numeric', autocomplete: 'off', placeholder: t('phoneDigitsPlaceholder'), 'aria-label': t('phoneLabel'), oninput: (ev) => { s.phoneQuery = ev.target.value; } }),
         h('button', { class: 'btn', type: 'submit', disabled: s.pickBusy }, t('find')),
-        h('button', { class: 'btn mic-sm' + (s.listeningForPhone ? ' on' : ''), type: 'button', id: 'sheetMic', 'aria-label': t('sayPhone'), onclick: listenForPhone }, '🎤')),
+        h('button', { class: 'btn mic-sm' + (s.listeningForPhone ? ' on' : ''), type: 'button', id: 'sheetMic', 'data-voice': '1', 'aria-label': t('sayPhone'), onclick: listenForPhone }, '🎤')),
       s.pickMsg && h('p', { class: 'hint' }, s.pickMsg),
       !sameName && h('div', { class: 'chips' }, others.map((c) => chip(c, ''))),
       !sameName && h('div', { class: 'field' },
@@ -1286,7 +1349,7 @@ function renderSheet() {
         h('label', {}, t('newCustomerName'), h('input', { value: s.newName, maxlength: 100, oninput: (ev) => { s.newName = ev.target.value; } })),
         h('div', { class: 'phone-row' },
           h('label', {}, t('phoneLabel'), h('input', { type: 'tel', inputmode: 'numeric', autocomplete: 'off', value: s.newPhone, maxlength: 16, placeholder: t('phonePlaceholder'), oninput: (ev) => { s.newPhone = ev.target.value; s.phoneSoFar = ''; } })),
-          h('button', { class: 'btn mic-sm' + (s.listeningForNew ? ' on' : ''), type: 'button', 'aria-label': t('sayPhone'), onclick: listenForNewPhone }, '🎤')),
+          h('button', { class: 'btn mic-sm' + (s.listeningForNew ? ' on' : ''), type: 'button', 'data-voice': '1', 'aria-label': t('sayPhone'), onclick: listenForNewPhone }, '🎤')),
         h('p', { class: 'hint' }, t('phoneHint')),
         h('button', { class: 'btn', type: 'button', onclick: () => addCustomer(s.newName, s.newPhone) }, t('addCustomerBtn'))));
   }
@@ -1333,7 +1396,7 @@ function renderSheet() {
       h('div', { class: 'card answer' },
         h('ul', { class: 'answer-lines' }, billLines(s.bill).map((l) => h('li', {}, l))),
         h('p', { class: 'total' }, t('totalToPay', { amount: formatPaise(s.bill.balancePaise) })),
-        h('button', { class: 'btn', type: 'button', onclick: () => speakSettle(s) }, t('readAloud')))),
+        h('button', { class: 'btn', type: 'button', 'data-voice': '1', onclick: () => speakSettle(s) }, t('readAloud')))),
     h('div', { class: 'field' },
       h('label', {}, t('amount'),
         h('input', {

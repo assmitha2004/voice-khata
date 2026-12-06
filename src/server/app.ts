@@ -66,7 +66,7 @@ const Bodies = {
   createShop: z.strictObject({ name: z.string().min(1).max(100), upiVpa: z.string().max(256).nullish() }),
   addCustomer: z.strictObject({ name: z.string().min(1).max(100), phone: z.string().max(20).nullish() }),
   updateCustomer: z.strictObject({ phone: z.string().max(20).nullish() }),
-  speak: z.strictObject({ text: z.string().trim().min(1).max(MAX_SPEAK_CHARS), lang: z.enum(['ta', 'en']) }),
+  speak: z.strictObject({ text: z.string().trim().min(1).max(MAX_SPEAK_CHARS), lang: z.enum(['ta', 'en']), pace: z.number().min(0.5).max(1.5).optional() }),
   pickByPhone: z.strictObject({ candidateIds: z.array(z.number().int().positive()).min(1).max(20), spoken: z.string().min(1).max(300) }),
   draft: z.strictObject({ transcript: z.string().min(1).max(500) }),
   amounts: z.strictObject({ text: z.string().min(1).max(300) }),
@@ -224,7 +224,7 @@ export function createApp(opts: AppOptions) {
     if (!ttsLimiter(shop!.id)) throw new HttpError(429, 'RATE_LIMITED', 'too many read-alouds, wait a moment');
     const b = parse(Bodies.speak, body);
     try {
-      return [200, new AudioReply(await speaker.speak(b.text.normalize('NFC'), b.lang), 'audio/mpeg')];
+      return [200, new AudioReply(await speaker.speak(b.text.normalize('NFC'), b.lang, b.pace), 'audio/mpeg')];
     } catch (e) {
       if (e instanceof TtsError) throw new HttpError(502, 'TTS_FAILED', e.message);
       throw e;
