@@ -136,6 +136,9 @@ details summary { cursor: pointer; color: var(--muted); padding: 8px 0; }
 .inline input { flex: 1; min-width: 0; }
 .mic-sm { min-width: 48px; font-size: 1.2rem; }
 .mic-sm.on { background: var(--brand); color: var(--brand-ink); }
+.yesno { margin: 10px 0 0; padding: 10px 12px; border-radius: var(--radius); background: var(--payment-bg); color: var(--payment); font-weight: 600; text-align: center; animation: breathe 1.6s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: .6; } }
+@media (prefers-reduced-motion: reduce) { .yesno { animation: none; } }
 .new-customer { margin-top: 10px; border: 1px dashed var(--line); border-radius: 12px; padding: 8px 12px; }
 .new-customer summary { cursor: pointer; font-weight: 600; min-height: 32px; }
 .new-customer label { display: block; margin: 8px 0; }

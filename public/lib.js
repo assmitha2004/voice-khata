@@ -48,3 +48,29 @@ export function portionPaise(amountPaise, num, den) {
 export function spokenRupees(p) {
   return paiseToInput(Math.abs(p));
 }
+
+// Hands-free answers to "Is this right?" — Tamil script, Tanglish and English, plus what en-IN speech
+// recognition tends to write for Tamil words ("sari" -> "sorry", "venda" -> "vendor").
+const YES_WORDS = new Set([
+  'sari', 'seri', 'sarri', 'saree', 'sorry', 'sariya', 'saringa', 'saringa', 'seringa',
+  'ok', 'okay', 'okey', 'okk', 'yes', 'yeah', 'yep', 'aama', 'aamaa', 'ama', 'amaa', 'aamam', 'aamaam', 'amam', 'haan', 'han',
+  'podu', 'podunga', 'podungo', 'save', 'confirm', 'correct', 'right', 'done',
+  'சரி', 'சரிங்க', 'சரியா', 'ஓகே', 'ஓக்கே', 'ஆமா', 'ஆமாம்', 'ஆம்', 'போடு', 'போடுங்க', 'கரெக்ட்', 'எஸ்',
+]);
+const NO_WORDS = new Set([
+  'venda', 'vendaa', 'vendam', 'vendaam', 'vena', 'venaa', 'venam', 'venaam', 'vendor', 'venta', 'wenda',
+  'illa', 'illai', 'ille', 'no', 'nope', 'cancel', 'wrong', 'stop', 'thappu', 'tappu',
+  'வேண்டா', 'வேண்டாம்', 'வேணாம்', 'வேணா', 'இல்ல', 'இல்லை', 'இல்லே', 'தப்பு', 'கேன்சல்', 'நோ',
+]);
+
+/**
+ * What the shopkeeper said back to "Is this right?": 'yes', 'no', or null (neither / unclear).
+ * A "no" word anywhere wins, so "sari illa" (not right) is a no and never saves by mistake.
+ */
+export function yesNo(text) {
+  const words = String(text ?? '').toLowerCase().split(/[^\p{L}\p{M}]+/u).filter(Boolean);
+  if (!words.length) return null;
+  if (words.some((w) => NO_WORDS.has(w))) return 'no';
+  if (words.some((w) => YES_WORDS.has(w))) return 'yes';
+  return null;
+}

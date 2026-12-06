@@ -1,12 +1,12 @@
 // Voice Khata — shopkeeper app. Plain ES modules, no framework, no build step.
 // All user/server text is inserted with textContent (via h()), never innerHTML.
 
-import { rupeesToPaise, paiseToInput, formatPaise, niceName, newKey, shortDate, portionPaise, spokenRupees } from './lib.js';
+import { rupeesToPaise, paiseToInput, formatPaise, niceName, newKey, shortDate, portionPaise, spokenRupees, yesNo } from './lib.js';
 import { makeT } from './i18n.js';
 import { startRecording } from './recorder.js';
 import { pinInfo, setPin, clearPin, checkPin, validPin } from './pin.js';
 
-const LS = { token: 'vk.token', lang: 'vk.lang', queue: 'vk.queue', speak: 'vk.speak', lockAfter: 'vk.lockAfter' };
+const LS = { token: 'vk.token', lang: 'vk.lang', queue: 'vk.queue', speak: 'vk.speak', lockAfter: 'vk.lockAfter', handsFree: 'vk.handsFree' };
 const state = {
   token: localStorage.getItem(LS.token),
   lang: localStorage.getItem(LS.lang) || (navigator.language?.startsWith('ta') ? 'ta' : 'en'),
@@ -18,6 +18,7 @@ const state = {
   serverSpeech: false,   // true: record audio and transcribe on our server (Sarvam or IndicConformer)
   sheet: null,           // the draft being confirmed
   speakAnswers: localStorage.getItem(LS.speak) === '1', // read answers aloud (shopkeeper's choice)
+  handsFree: localStorage.getItem(LS.handsFree) !== '0', // after a mic entry is read back, listen for sari / venda (on unless turned off)
   locked: !!pinInfo(),   // PIN lock: locked when the app opens, and after being left alone
   lockAfter: Number(localStorage.getItem(LS.lockAfter)) || 5, // minutes
   pinForm: null,         // Settings: 'set' | 'change' | 'remove'
@@ -260,7 +261,13 @@ function renderSettings() {
           state.speakAnswers = ev.target.checked;
           localStorage.setItem(LS.speak, state.speakAnswers ? '1' : '0');
         } }),
-        ' ', t('speakSetting'))),
+        ' ', t('speakSetting')),
+      h('label', { class: 'toggle' },
+        h('input', { type: 'checkbox', checked: state.handsFree || undefined, onchange: (ev) => {
+          state.handsFree = ev.target.checked;
+          localStorage.setItem(LS.handsFree, state.handsFree ? '1' : '0');
+        } }),
+        ' ', t('handsFreeSetting'))),
     pinCard(),
     // Keep a copy of the records anywhere (phone, Google Drive, email), or open them in Excel.
     h('div', { class: 'card' },
@@ -474,12 +481,56 @@ function speakDraft(s) {
   const paise = rupeesToPaise(s.amountInput);
   if (!paise) { speak(t('sayHowMuch', { name })); return; }
   const amount = spokenRupees(paise);
-  speak(s.kind === 'payment'
+  askToConfirm(s, s.kind === 'payment'
     ? t('sayDraftPayment', { name, amount }) + (s.appliesTo ? ' ' + t('sayFor', { item: itemOr(s.appliesTo.note) }) : '') + '. ' + t('sayConfirm')
     : t('sayDraftCredit', { name, amount, item: itemOr(s.item.trim()) }) + '. ' + t('sayConfirm'));
 }
+/** The mic stopped without hearing anything: whatever was waiting for an answer stops waiting. */
 function voiceEnded() {
-  if (voiceTarget && (state.sheet?.listeningForPhone || state.sheet?.listeningForNew)) { state.sheet.listeningForPhone = false; state.sheet.listeningForNew = false; voiceTarget = null; renderSheet(); }
+  if (!voiceTarget) return;
+  voiceTarget = null;
+  const s = state.sheet;
+  if (s?.listeningForPhone || s?.listeningForNew || s?.listeningYesNo) {
+    s.listeningForPhone = false; s.listeningForNew = false; s.listeningYesNo = false; renderSheet();
+  }
+}
+
+// ---------- hands-free: "Is this right?" -> "sari" saves, "venda" cancels ----------
+
+/** The card can be saved as it stands (same rule as the Confirm button). */
+const canSave = (s) => !!(s && s.customerId && rupeesToPaise(s.amountInput) && !s.saving);
+
+/** Speak the read-back; when it ends, listen for sari / venda (only for mic entries, and only if it can be saved). */
+function askToConfirm(s, text) {
+  if (!state.handsFree || !s.fromMic || !canSave(s)) { speak(text); return; }
+  speak(text, () => listenYesNo(s, 1));
+}
+
+function listenYesNo(s, tries) {
+  // The shopkeeper may have tapped something, closed the card, or started the mic themselves meanwhile.
+  if (state.sheet !== s || !canSave(s) || state.listening || recording || state.busy || voiceTarget || document.hidden) return;
+  s.listeningYesNo = true;
+  voiceTarget = (text) => {
+    s.listeningYesNo = false; voiceTarget = null;
+    if (state.sheet !== s) return;
+    const a = yesNo(text);
+    if (a === 'yes' && canSave(s)) { confirmSheet(); return; }
+    if (a === 'no') { closeSheet(); speak(t('sayNotSaved')); return; }
+    renderSheet();
+    // Heard something else: ask once more, then leave the buttons to them.
+    if (tries < 2) speak(t('sayYesOrNo'), () => listenYesNo(s, tries + 1));
+  };
+  renderSheet();
+  toggleMic({ maxMs: 5000 });
+}
+
+/** Stop the mic without using what it heard (the card it was listening for is gone). */
+function dropListening() {
+  if (!voiceTarget) return;
+  voiceTarget = () => { voiceTarget = null; };
+  if (recording) recording.stop();
+  else if (state.listening) rec?.abort();
+  else if (!state.busy) voiceTarget = null; // nothing in flight that could still answer
 }
 
 function renderDock() {
@@ -515,10 +566,10 @@ function updateDock() {
 // Server speech: record WAV here, our server turns it into text (Sarvam or IndicConformer).
 let recording = null;
 
-async function toggleServerMic() {
+async function toggleServerMic(maxMs = 15000) {
   if (recording) { recording.stop(); return; }
   try {
-    recording = await startRecording({ maxMs: 15000 });
+    recording = await startRecording({ maxMs });
   } catch {
     state.micMsg = t('micDenied');
     updateDock();
@@ -560,9 +611,9 @@ async function toggleServerMic() {
   else { state.micMsg = t('heardNothing'); updateDock(); voiceEnded(); }
 }
 
-function toggleMic() {
-  if ('speechSynthesis' in window) speechSynthesis.cancel(); // don't record our own voice
-  if (state.serverSpeech || recording) { toggleServerMic(); return; }
+function toggleMic(opts = {}) {
+  hush(); // don't record our own voice
+  if (state.serverSpeech || recording) { toggleServerMic(opts.maxMs); return; }
   if (state.listening) { rec?.stop(); return; }
   if (!SR) {
     state.micMsg = t('noSpeech');
@@ -586,6 +637,7 @@ function toggleMic() {
     updateDock();
   };
   rec.onerror = (ev) => {
+    if (ev.error === 'aborted') return; // we stopped it ourselves
     state.micMsg = ev.error === 'not-allowed' || ev.error === 'service-not-allowed' ? t('micDenied')
       : ev.error === 'no-speech' ? t('heardNothing')
       : ev.error === 'network' ? t('voiceOffline')
@@ -670,12 +722,22 @@ async function sendText(text, phone) {
   window.open(`https://wa.me/${to}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
 }
 
-function speak(text) {
-  if (!('speechSynthesis' in window)) { toast(t('noVoiceOut')); return; }
-  speechSynthesis.cancel();
+let speaking = null; // the utterance playing now (kept referenced so Chrome still fires its 'end')
+
+/** Say text aloud; onEnd runs when it finishes by itself (not when cut off by hush() or another speak()). */
+function speak(text, onEnd) {
+  if (!('speechSynthesis' in window)) { toast(t('noVoiceOut')); onEnd?.(); return; }
+  hush();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = state.lang === 'ta' ? 'ta-IN' : 'en-IN';
+  if (onEnd) u.onend = () => { if (speaking === u) { speaking = null; onEnd(); } };
+  speaking = u;
   speechSynthesis.speak(u);
+}
+
+function hush() {
+  speaking = null;
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
 }
 
 /** What to read aloud: the total, then each open item. */
@@ -876,7 +938,7 @@ function openManual(c, kind, transcript = null) {
 }
 
 function closeSheet() {
-  if (state.sheet?.listeningForPhone) { voiceTarget = null; }
+  if (state.sheet?.listeningForPhone || state.sheet?.listeningForNew || state.sheet?.listeningYesNo) dropListening();
   state.sheet = null;
   document.querySelector('.backdrop')?.remove();
 }
@@ -950,7 +1012,7 @@ const LIVE_ISSUES = ['POSSIBLE_REPEAT', 'MORE_THAN_DUE', 'NOTHING_DUE', 'NOT_FUL
 /** Read the bill a full payment clears, and ask to confirm. */
 function speakSettle(s) {
   if (!s.bill || !s.customerName) return;
-  speak(spokenBill(s.customerName, s.bill) + '. ' + t('sayConfirm'));
+  askToConfirm(s, spokenBill(s.customerName, s.bill) + '. ' + t('sayConfirm'));
 }
 
 /** After a full payment is saved: the cleared bill, marked paid, to hear and send. */
@@ -1107,6 +1169,7 @@ function renderSheet() {
     h('div', { class: 'field' },
       h('label', {}, t('item'), h('input', { value: s.item, maxlength: 200, oninput: (ev) => { s.item = ev.target.value; s.noteTouched = true; } }))),
     s.error && h('div', { class: 'err' }, s.error),
+    s.listeningYesNo && h('p', { class: 'yesno', role: 'status' }, t('yesNoListening')),
     h('div', { class: 'actions' },
       h('button', { class: 'btn', type: 'button', onclick: closeSheet }, t('cancel')),
       confirmBtn));
