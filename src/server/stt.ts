@@ -15,9 +15,13 @@ export interface Transcriber {
   readonly label: string;
   /** 16 kHz mono WAV in, text out. `hints` are words likely to be spoken (customer names). */
   transcribe(wav: Uint8Array<ArrayBuffer>, hints: string[]): Promise<string>;
+  /** Open a connection now (the shopkeeper started speaking), so the transcription doesn't wait for one. */
+  warm?(): void;
 }
 
 type Log = (msg: string) => void;
+
+import { post, warm as warmUrl, encodeForm } from './net.ts';
 
 /**
  * Loudness of the loudest 30 ms window of a 16-bit PCM WAV, as RMS in 0..1 (0 if it isn't one).
@@ -84,6 +88,7 @@ export function sarvamTranscriber(o: SarvamOptions): Transcriber {
 
   return {
     label: `Sarvam ${model} (${mode})`,
+    warm: () => warmUrl(url),
     async transcribe(wav, hints) {
       const form = new FormData();
       form.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
@@ -94,18 +99,16 @@ export function sarvamTranscriber(o: SarvamOptions): Transcriber {
       // Key terms are a saaras:v4 feature; other models reject the field.
       if (terms.length && model === 'saaras:v4') form.append('keyterms', JSON.stringify(terms));
 
-      let r: Response;
+      let r: { ok: boolean; status: number; text: string };
       try {
-        r = await fetch(url, {
-          method: 'POST', body: form,
-          headers: { 'api-subscription-key': o.apiKey },
-          signal: AbortSignal.timeout(o.timeoutMs ?? 30_000),
-        });
+        const { body, type } = await encodeForm(form);
+        const res = await post(url, { 'api-subscription-key': o.apiKey, 'content-type': type }, body, o.timeoutMs ?? 30_000);
+        r = { ...res, ok: res.status >= 200 && res.status < 300 };
       } catch (e) {
         log(`transcribe: Sarvam unreachable: ${String(e)}`);
         throw new SttError('unavailable', 'speech service is not reachable');
       }
-      const out = await r.json().catch(() => ({})) as { transcript?: unknown; request_id?: unknown; error?: { code?: unknown; request_id?: unknown } };
+      const out = (() => { try { return JSON.parse(r.text); } catch { return {}; } })() as { transcript?: unknown; request_id?: unknown; error?: { code?: unknown; request_id?: unknown } };
       if (r.ok && typeof out.transcript === 'string') return out.transcript;
 
       // Log Sarvam's error code and request id (never the audio or the key) so support can trace it.

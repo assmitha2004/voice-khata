@@ -193,6 +193,9 @@ export function createApp(opts: AppOptions) {
   route('GET', /^\/api\/shop$/, true, ({ shop }) =>
     [200, { shop: shopOut(shop!), features: { serverSpeech: transcriber !== null, serverVoice: speaker !== null, smartReplies: !!(opts.anthropic || opts.localModel) } }]);
 
+  // The shopkeeper started speaking: open the line to the speech service now, while they talk.
+  route('POST', /^\/api\/transcribe\/warm$/, true, () => { transcriber?.warm?.(); speaker?.warm?.(); return [200, { ok: true }]; }, false);
+
   // Audio -> text (Sarvam or IndicConformer). The audio is passed through and never stored or logged.
   // The shop's customer names go along as hints so the service spells them right.
   route('POST', /^\/api\/transcribe$/, true, async ({ req, shop }) => {

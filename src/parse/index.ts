@@ -38,9 +38,15 @@ export async function draftFromSpeech(
     /** Free local model (Ollama). Used when no Claude client is given. */
     local?: LocalModel | null;
     onAiError?: (err: unknown) => void; onUsage?: (u: ExtractUsage) => void;
+    /** Plain entries the offline rules fully understand skip the AI (instant instead of seconds). Default true. */
+    rulesFirst?: boolean;
   } = {},
 ): Promise<Draft> {
   const text = transcript.normalize('NFC').trim().slice(0, MAX_TRANSCRIPT);
+  if ((opts.client || opts.local) && opts.rulesFirst !== false) {
+    const quick = buildDraft({ transcript: text, fields: ruleExtract(text), customers, extractor: 'rules' });
+    if (rulesAreSure(quick)) return quick;
+  }
   if (opts.client) {
     try {
       const fields = fillGaps(await claudeExtract(opts.client, text, customers, { model: opts.model, onUsage: opts.onUsage }), text);
@@ -58,6 +64,18 @@ export async function draftFromSpeech(
     }
   }
   return buildDraft({ transcript: text, fields: ruleExtract(text), customers, extractor: 'rules' });
+}
+
+/**
+ * The rules alone are trusted only for the plainest case: an entry naming exactly one known customer and
+ * exactly one amount, with nothing at all flagged (no second number, no doubt about the name, credit vs
+ * payment agreeing with the words). Anything else — questions, fractions, "paid everything", two numbers —
+ * goes to the AI. The shopkeeper still confirms every entry.
+ */
+function rulesAreSure(d: Draft): boolean {
+  return d.intent === 'entry' && d.customer.match !== null && d.customer.candidates.length === 0
+    && d.amountPaise !== null && d.amountOptions.length === 1 && d.issues.length === 0
+    && !d.portion && !d.wholeBalance;
 }
 
 /**

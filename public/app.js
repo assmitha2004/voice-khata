@@ -705,6 +705,8 @@ async function toggleServerMic(opts = {}) {
     document.querySelector('.typebar input')?.focus();
     return;
   }
+  // Open the server's line to the speech service while they talk (saves the connection setup afterwards).
+  fetch('/api/transcribe/warm', { method: 'POST', headers: { authorization: `Bearer ${state.token}` } }).catch(() => {});
   state.listening = true;
   state.micMsg = '';
   state.live = t('tapToStop');

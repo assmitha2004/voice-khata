@@ -254,7 +254,7 @@ test('AI leaves the amount out: our own number reader fills it from the speech',
   const client = { beta: { messages: { parse: async () => ({ stop_reason: 'end_turn', parsed_output: {
     intent: 'entry', customer_name: 'Murugan', customer_id: 3, candidate_ids: [], kind: 'credit', amount_text: null, item: '40 tea', portion_text: null,
   } }) } } } as any;
-  const d = await draftFromSpeech('Murugan ku 40 tea', twoRavis, { client });
+  const d = await draftFromSpeech('Murugan ku 40 tea', twoRavis, { client, rulesFirst: false });
   assert.equal(d.amountPaise, 4000);
   assert.equal(d.item, 'tea');
   assert.equal(d.extractor, 'claude');

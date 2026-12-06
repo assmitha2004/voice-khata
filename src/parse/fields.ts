@@ -71,9 +71,21 @@ export const PAYMENT_WORDS = new Set([
   'கட்டிட்டார்', 'வரவு', 'வந்தது', 'வந்துச்சு', 'செலுத்தினார்', 'ஜமா',
 ]);
 
+/**
+ * Spelling variants speech-to-text produces for "gave" / "paid" ("kuduthaanga", "kodutthaar", "kattinaaru",
+ * "கொடுத்தாரு"). Statements only: question forms ("kuduthaara", "கொடுத்தாரா") don't match.
+ */
+const PAYMENT_PATTERN = /^(?:k[ou]d[ou]?t?th?a+(?:r|ru|n|nga|ngo|nu)?|katt?ina+(?:r|ru|n|nga|ngo)?|(?:கொ|கு)டுத்தா(?:ர்|ரு|ங்க|ன்)|கட்டினா(?:ர்|ரு|ங்க|ன்))$/u;
+
+/** A word saying the customer paid. */
+export function isPaymentWord(word: string): boolean {
+  const w = word.toLowerCase();
+  return PAYMENT_WORDS.has(w) || PAYMENT_PATTERN.test(w);
+}
+
 export function mentionsPayment(transcript: string): boolean {
   for (const m of transcript.matchAll(/[\p{L}\p{M}]+/gu)) {
-    if (PAYMENT_WORDS.has(m[0].toLowerCase())) return true;
+    if (isPaymentWord(m[0])) return true;
   }
   return false;
 }

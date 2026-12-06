@@ -2,12 +2,16 @@
 // Same SARVAM_API_KEY as speech-to-text. Replies repeat a lot ("சரியா?", "சேமிச்சாச்சு."), so answers are
 // kept in a small in-memory cache: a repeated sentence costs nothing and plays at once.
 
+import { post, warm as warmUrl } from './net.ts';
+
 export class TtsError extends Error {}
 
 export interface Speaker {
   label: string;
   /** MP3 audio of `text` read in `lang` ('ta' or 'en'). */
   speak(text: string, lang: 'ta' | 'en'): Promise<Uint8Array>;
+  /** Open a connection now, so the next reply doesn't wait for one. */
+  warm?(): void;
 }
 
 export interface SarvamTtsOptions {
@@ -36,30 +40,28 @@ export function sarvamSpeaker(o: SarvamTtsOptions): Speaker {
 
   return {
     label: `Sarvam ${model} (${voice})`,
+    warm: () => warmUrl(url),
     async speak(text, lang) {
       const key = `${lang}\n${text}`;
       const hit = cache.get(key);
       if (hit) { cache.delete(key); cache.set(key, hit); return hit; } // most recently used goes last
 
-      let r: Response;
+      let r: { ok: boolean; status: number; text: string };
       try {
-        r = await fetch(url, {
-          method: 'POST',
-          headers: { 'api-subscription-key': o.apiKey, 'content-type': 'application/json' },
-          body: JSON.stringify({
+        const body = new TextEncoder().encode(JSON.stringify({
             text, model, speaker: voice,
             language_code: lang === 'ta' ? 'ta-IN' : 'en-IN',
             pace: o.pace ?? 1,
             enable_preprocessing: true, // reads "80" and "₹" as words
             output_audio_codec: 'mp3', speech_sample_rate: 24000,
-          }),
-          signal: AbortSignal.timeout(o.timeoutMs ?? 15_000),
-        });
+          }));
+        const res = await post(url, { 'api-subscription-key': o.apiKey, 'content-type': 'application/json' }, body, o.timeoutMs ?? 15_000);
+        r = { ...res, ok: res.status >= 200 && res.status < 300 };
       } catch (e) {
         log(`speak: Sarvam unreachable: ${String(e)}`);
         throw new TtsError('voice service is not reachable');
       }
-      const out = await r.json().catch(() => ({})) as { audios?: unknown; request_id?: unknown; error?: { code?: unknown; message?: unknown; request_id?: unknown } };
+      const out = (() => { try { return JSON.parse(r.text); } catch { return {}; } })() as { audios?: unknown; request_id?: unknown; error?: { code?: unknown; message?: unknown; request_id?: unknown } };
       const b64 = Array.isArray(out.audios) && typeof out.audios[0] === 'string' ? out.audios[0] : null;
       if (!r.ok || !b64) {
         log(`speak: Sarvam ${r.status} ${String(out.error?.code ?? 'unknown')} ${String(out.error?.message ?? '').slice(0, 200)} request_id=${String(out.error?.request_id ?? out.request_id ?? '-')}`);

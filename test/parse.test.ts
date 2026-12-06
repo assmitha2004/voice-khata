@@ -165,12 +165,27 @@ test('draftFromSpeech uses Claude output when available', async () => {
 
 test('draftFromSpeech falls back to rules when Claude fails or refuses', async () => {
   let seen: unknown;
-  const d1 = await draftFromSpeech('Ravi anna ku 250, arisi', customers, { client: fakeClient(new Error('network down')), onAiError: (e) => { seen = e; } });
+  const d1 = await draftFromSpeech('Ravi anna ku 250, arisi', customers, { client: fakeClient(new Error('network down')), onAiError: (e) => { seen = e; }, rulesFirst: false });
   assert.equal(d1.extractor, 'rules');
   assert.equal(d1.amountPaise, 25000);
   assert.ok(seen instanceof Error);
-  const d2 = await draftFromSpeech('Ravi anna ku 250', customers, { client: fakeClient({ parsed_output: null, stop_reason: 'refusal' }) });
+  const d2 = await draftFromSpeech('Ravi anna ku 250', customers, { client: fakeClient({ parsed_output: null, stop_reason: 'refusal' }), rulesFirst: false });
   assert.equal(d2.extractor, 'rules');
+});
+
+test('rules first: a plain entry skips the AI; anything less than certain still asks it', async () => {
+  let calls = 0;
+  const client = { beta: { messages: { parse: async () => { calls++; throw new Error('AI asked'); } } } } as any;
+  const fast = await draftFromSpeech('Lakshmi akka 500 kuduthaanga', customers, { client });
+  assert.equal(fast.extractor, 'rules');
+  assert.equal(fast.kind, 'payment');
+  assert.equal(fast.amountPaise, 50000);
+  assert.equal(calls, 0);
+  // two numbers, a question, no amount: the AI is asked
+  for (const t of ['Murugan 2 kilo sugar 90 rupees', 'Ravi anna kuduthaara', 'Ravi anna arisi']) {
+    await draftFromSpeech(t, customers, { client, onAiError: () => {} });
+  }
+  assert.equal(calls, 3);
 });
 
 test('draftFromSpeech works fully offline with no client', async () => {

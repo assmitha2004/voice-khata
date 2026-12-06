@@ -3,7 +3,7 @@
 
 import { isCurrencyWord, type AmountMention } from './numbers.ts';
 import { findMobiles, moneyScan } from './phone.ts';
-import { PAYMENT_WORDS, mentionsPayment, looksLikeQuestion, looksLikeBill, findPortionWord, BILL_FILLER, type ExtractedFields } from './fields.ts';
+import { isPaymentWord, mentionsPayment, looksLikeQuestion, looksLikeBill, findPortionWord, BILL_FILLER, type ExtractedFields } from './fields.ts';
 import { HONORIFICS } from './phonetic.ts';
 import { findWholeBalance, isSettleWord } from './settle.ts';
 import { findAsk, isAskWord, SHOP_ASKS } from './asks.ts';
@@ -83,7 +83,7 @@ export function ruleExtract(transcript: string): ExtractedFields {
         break;
       }
     }
-    if (inAnyAmount(w) || PAYMENT_WORDS.has(lower) || (settle && isSettleWord(lower))) {
+    if (inAnyAmount(w) || isPaymentWord(lower) || (settle && isSettleWord(lower))) {
       if (before.length) { customer = before.join(' '); nameEnd = words[i - 1]!.end; }
       break;
     }
@@ -104,7 +104,7 @@ export function ruleExtract(transcript: string): ExtractedFields {
     && !(amount && w.start >= amount.start && w.start < amount.end)
     && !unclear.some((u) => w.start >= u.start && w.start < u.end)
     && !isCurrencyWord(w.text) && w.text !== '₹'
-    && !PAYMENT_WORDS.has(w.text.toLowerCase())
+    && !isPaymentWord(w.text)
     && !DATIVE_WORDS.has(w.text.toLowerCase())
     && !FILLER.has(w.text.toLowerCase())
     && !(settle && (isSettleWord(w.text) || /^(pann|பண்ண|kudu|kodu|katt|கொடு|குடு|கட்டி)/iu.test(w.text))));
@@ -131,7 +131,7 @@ function questionExtract(transcript: string, extraFiller: ReadonlySet<string> = 
   const name = words
     .filter((w) => {
       const l = w.toLowerCase();
-      return !QUESTION_FILLER.has(l) && !PAYMENT_WORDS.has(l) && !DATIVE_WORDS.has(l) && !FILLER.has(l) && !QUESTION_VERB.test(l) && !extraFiller.has(l) && !skip(w);
+      return !QUESTION_FILLER.has(l) && !isPaymentWord(l) && !DATIVE_WORDS.has(l) && !FILLER.has(l) && !QUESTION_VERB.test(l) && !extraFiller.has(l) && !skip(w);
     })
     .map((w) => w.replace(/'s$/i, ''))
     .map((w) => (/^[a-z]{4,}/i.test(w) && DATIVE_SUFFIX_LATIN.test(w) ? w.replace(DATIVE_SUFFIX_LATIN, '') : w));
