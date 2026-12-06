@@ -200,7 +200,9 @@ export function createApp(opts: AppOptions) {
     const audio = await readBody(req, ['audio/wav', 'audio/x-wav'], MAX_AUDIO);
     // Silence or near-silence: don't send it (the service would invent words, e.g. a customer's name).
     if (loudestRms(new Uint8Array(audio)) < MIN_SPEECH_RMS) throw new HttpError(400, 'BAD_AUDIO', 'heard nothing, speak closer to the phone');
-    const hints = listCustomers(db, shop!.id).map((c) => c.name);
+    // Saying a phone number: no name hints (they could bend digits into a customer's name).
+    const forPhone = new URL(req.url ?? '/', 'http://x').searchParams.get('for') === 'phone';
+    const hints = forPhone ? [] : listCustomers(db, shop!.id).map((c) => c.name);
     let text: string;
     try {
       text = await transcriber.transcribe(new Uint8Array(audio), hints);

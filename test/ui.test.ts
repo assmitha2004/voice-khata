@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { openDb } from '../src/db.ts';
 import { createApp } from '../src/server/app.ts';
 import { rupeesToPaise as serverParse } from '../src/money.ts';
-import { rupeesToPaise, paiseToInput, formatPaise, niceName, yesNo } from '../public/lib.js';
+import { rupeesToPaise, paiseToInput, formatPaise, niceName, yesNo, spokenDigits } from '../public/lib.js';
 import { silenceDetector } from '../public/recorder.js';
 
 test('browser rupee parser agrees with the server parser', () => {
@@ -53,6 +53,22 @@ test('recording stops by itself after speech and a short quiet, or when nobody s
   assert.equal(run(quiet(100)), 60 - 1);
   // a noisy shop (steady fan/traffic) is background, not speech
   assert.equal(run([...Array(10).fill(0.006), ...talk(10), ...Array(30).fill(0.006)]), 10 + 10 + 12 - 1);
+});
+
+test('phone numbers said in words become digits', () => {
+  const cases: Array<[string, string]> = [
+    ['9876543210.', '9876543210'],
+    ['98765 43210', '9876543210'],
+    ['nine eight seven six five four three two one zero', '9876543210'],
+    ['Nine eight double four five, six seven triple zero', '9844567000'],
+    ['ஒன்பது எட்டு ஏழு ஆறு ஐந்து நான்கு மூன்று இரண்டு ஒன்று பூஜ்ஜியம்', '9876543210'],
+    ['நம்பர் 98765 நாலு மூணு ரெண்டு ஒண்ணு சைபர்', '9876543210'],
+    ['onbathu ettu ezhu aaru anju naalu moonu rendu onnu poojyam', '9876543210'],
+    ['டபுள் ஐந்து 3', '553'],
+    ['his number is nine eight seven', '987'],
+    ['no number here', ''],
+  ];
+  for (const [said, digits] of cases) assert.equal(spokenDigits(said), digits, said);
 });
 
 let server: Server, base: string;

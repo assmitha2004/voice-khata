@@ -74,3 +74,28 @@ export function yesNo(text) {
   if (words.some((w) => YES_WORDS.has(w))) return 'yes';
   return null;
 }
+
+// Phone numbers said aloud: speech-to-text may give digits ("98765"), words ("nine eight", "ஒன்பது எட்டு",
+// "onbathu ettu"), or both, with "double"/"triple" for repeats. These words become digits.
+const DIGIT_WORDS = new Map(Object.entries({
+  zero: '0', oh: '0', o: '0', one: '1', two: '2', to: '2', too: '2', three: '3', four: '4', for: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9',
+  poojyam: '0', pujyam: '0', poojiyam: '0', saibar: '0', siber: '0', cipher: '0',
+  onnu: '1', ondru: '1', onru: '1', rendu: '2', randu: '2', irandu: '2', moonu: '3', munu: '3', moondru: '3', naalu: '4', nalu: '4', naangu: '4',
+  anju: '5', anchu: '5', aindhu: '5', ainthu: '5', aaru: '6', aru: '6', ezhu: '7', elu: '7', yezhu: '7', ettu: '8', yettu: '8', onbathu: '9', onbadhu: '9', ombodhu: '9', ombathu: '9',
+  'பூஜ்ஜியம்': '0', 'பூஜ்யம்': '0', 'பூஜியம்': '0', 'சைபர்': '0', 'ஜீரோ': '0', 'ஒன்று': '1', 'ஒண்ணு': '1', 'ஒன்னு': '1', 'ஒன்': '1',
+  'இரண்டு': '2', 'ரெண்டு': '2', 'ரெண்டா': '2', 'டூ': '2', 'மூன்று': '3', 'மூணு': '3', 'த்ரீ': '3', 'நான்கு': '4', 'நாலு': '4', 'ஃபோர்': '4',
+  'ஐந்து': '5', 'அஞ்சு': '5', 'ஃபைவ்': '5', 'ஆறு': '6', 'சிக்ஸ்': '6', 'ஏழு': '7', 'செவன்': '7', 'எட்டு': '8', 'எய்ட்': '8', 'ஒன்பது': '9', 'நைன்': '9',
+}));
+const REPEAT_WORDS = new Map(Object.entries({ double: 2, triple: 3, 'டபுள்': 2, 'டபிள்': 2, 'ட்ரிபிள்': 3, 'டிரிபிள்': 3 }));
+
+/** All the digits said, in order: "nine eight double four 5 6" -> "984456". Other words are skipped. */
+export function spokenDigits(text) {
+  const words = String(text ?? '').toLowerCase().normalize('NFC').match(/[\p{L}\p{M}]+|\d+/gu) ?? [];
+  let out = '', repeat = 1;
+  for (const w of words) {
+    const d = /^\d+$/.test(w) ? w : DIGIT_WORDS.get(w);
+    if (d) { out += d[0].repeat(repeat) + d.slice(1); repeat = 1; continue; }
+    repeat = REPEAT_WORDS.get(w) ?? 1;
+  }
+  return out;
+}

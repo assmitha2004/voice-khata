@@ -1,7 +1,7 @@
 // Voice Khata — shopkeeper app. Plain ES modules, no framework, no build step.
 // All user/server text is inserted with textContent (via h()), never innerHTML.
 
-import { rupeesToPaise, paiseToInput, formatPaise, niceName, newKey, shortDate, portionPaise, spokenRupees, yesNo } from './lib.js';
+import { rupeesToPaise, paiseToInput, formatPaise, niceName, newKey, shortDate, portionPaise, spokenRupees, yesNo, spokenDigits } from './lib.js';
 import { makeT } from './i18n.js';
 import { startRecording } from './recorder.js';
 import { pinInfo, setPin, clearPin, checkPin, validPin } from './pin.js';
@@ -474,8 +474,8 @@ function speakDraft(s) {
   if (!talk(s?.fromMic)) return;
   const name = s.customerName ?? s.spokenName ?? '';
   if (!s.customerId) {
-    if (s.candidates?.length) speak(t('sayWhich', { name }));
-    else if (name) speak(t('sayNewCustomer', { name }));
+    if (s.candidates?.length) askThen(s, t('sayWhich', { name }), listenForPhone);
+    else if (name) askThen(s, t('sayNewCustomer', { name }), listenForNewPhone);
     else speak(t('sayWhose'));
     return;
   }
@@ -508,18 +508,32 @@ function askToConfirm(s, text) {
 }
 
 function listenYesNo(s, tries) {
+  yesNoThen(s, tries, { ready: () => canSave(s), yes: confirmSheet, no: () => { closeSheet(); speak(t('sayNotSaved')); } });
+}
+
+/** Mic free and the card still waiting: nothing else is listening, and the shopkeeper hasn't moved on. */
+const micFree = (s) => state.sheet === s && !state.listening && !recording && !state.busy && !voiceTarget && !document.hidden;
+
+/** Hands-free: say a question, then run next() (which listens for the answer). */
+function askThen(s, text, next) {
+  if (!state.handsFree || !s.fromMic) { speak(text); return; }
+  speak(text, () => { if (micFree(s)) next(); });
+}
+
+/** Listen for sari / venda and run yes() or no(); an unclear answer is asked once more. */
+function yesNoThen(s, tries, { ready, yes, no }) {
   // The shopkeeper may have tapped something, closed the card, or started the mic themselves meanwhile.
-  if (state.sheet !== s || !canSave(s) || state.listening || recording || state.busy || voiceTarget || document.hidden) return;
+  if (!micFree(s) || !ready()) return;
   s.listeningYesNo = true;
   voiceTarget = (text) => {
     s.listeningYesNo = false; voiceTarget = null;
     if (state.sheet !== s) return;
     const a = yesNo(text);
-    if (a === 'yes' && canSave(s)) { confirmSheet(); return; }
-    if (a === 'no') { closeSheet(); speak(t('sayNotSaved')); return; }
+    if (a === 'yes' && ready()) { yes(); return; }
+    if (a === 'no') { no(); return; }
     renderSheet();
     // Heard something else: ask once more, then leave the buttons to them.
-    if (tries < 2) speak(t('sayYesOrNo'), () => listenYesNo(s, tries + 1));
+    if (tries < 2) speak(t('sayYesOrNo'), () => yesNoThen(s, tries + 1, { ready, yes, no }));
   };
   renderSheet();
   toggleMic({ maxMs: 5000 });
@@ -567,10 +581,10 @@ function updateDock() {
 // Server speech: record WAV here, our server turns it into text (Sarvam or IndicConformer).
 let recording = null;
 
-async function toggleServerMic(maxMs = 15000) {
+async function toggleServerMic(opts = {}) {
   if (recording) { recording.stop(); return; }
   try {
-    recording = await startRecording({ maxMs });
+    recording = await startRecording({ maxMs: opts.maxMs ?? 15000, quietMs: opts.quietMs ?? 1200 });
   } catch {
     state.micMsg = t('micDenied');
     updateDock();
@@ -589,7 +603,8 @@ async function toggleServerMic(maxMs = 15000) {
   updateDock();
   let transcript = '';
   try {
-    const res = await fetch('/api/transcribe', {
+    // forPhone: no customer names as hints, so digits aren't bent into names
+    const res = await fetch('/api/transcribe' + (opts.forPhone ? '?for=phone' : ''), {
       method: 'POST', body: wav,
       headers: { 'content-type': 'audio/wav', authorization: `Bearer ${state.token}` },
     });
@@ -614,7 +629,7 @@ async function toggleServerMic(maxMs = 15000) {
 
 function toggleMic(opts = {}) {
   hush(); // don't record our own voice
-  if (state.serverSpeech || recording) { toggleServerMic(opts.maxMs); return; }
+  if (state.serverSpeech || recording) { toggleServerMic(opts); return; }
   if (state.listening) { rec?.stop(); return; }
   if (!SR) {
     state.micMsg = t('noSpeech');
@@ -625,7 +640,10 @@ function toggleMic(opts = {}) {
   rec = new SR();
   rec.lang = state.lang === 'ta' ? 'ta-IN' : 'en-IN';
   rec.interimResults = true;
-  rec.continuous = false;
+  // Phone numbers are said in groups with pauses: keep listening until all 10 digits are in (or it times out).
+  rec.continuous = !!opts.forPhone;
+  const thisRec = rec;
+  if (opts.forPhone) setTimeout(() => { if (rec === thisRec && state.listening) thisRec.stop(); }, opts.maxMs ?? 20000);
   rec.maxAlternatives = 1;
   let finalText = '';
   rec.onresult = (ev) => {
@@ -636,6 +654,7 @@ function toggleMic(opts = {}) {
     }
     state.live = `${finalText} ${interim}`.trim();
     updateDock();
+    if (opts.forPhone && mobile(spokenDigits(finalText))) rec.stop();
   };
   rec.onerror = (ev) => {
     if (ev.error === 'aborted') return; // we stopped it ourselves
@@ -1141,7 +1160,7 @@ function renderSheet() {
         h('summary', {}, t('addNew')),
         h('label', {}, t('newCustomerName'), h('input', { value: s.newName, maxlength: 100, oninput: (ev) => { s.newName = ev.target.value; } })),
         h('div', { class: 'phone-row' },
-          h('label', {}, t('phoneLabel'), h('input', { type: 'tel', inputmode: 'numeric', autocomplete: 'off', value: s.newPhone, maxlength: 16, placeholder: t('phonePlaceholder'), oninput: (ev) => { s.newPhone = ev.target.value; } })),
+          h('label', {}, t('phoneLabel'), h('input', { type: 'tel', inputmode: 'numeric', autocomplete: 'off', value: s.newPhone, maxlength: 16, placeholder: t('phonePlaceholder'), oninput: (ev) => { s.newPhone = ev.target.value; s.phoneSoFar = ''; } })),
           h('button', { class: 'btn mic-sm' + (s.listeningForNew ? ' on' : ''), type: 'button', 'aria-label': t('sayPhone'), onclick: listenForNewPhone }, '🎤')),
         h('p', { class: 'hint' }, t('phoneHint')),
         h('button', { class: 'btn', type: 'button', onclick: () => addCustomer(s.newName, s.newPhone) }, t('addCustomerBtn'))));
@@ -1261,6 +1280,16 @@ async function pickByPhone(text) {
 }
 
 /** New customer: say the mobile number and it fills the box. */
+/** Mic settings for a phone number: people pause between digit groups, so wait 2.5 s of quiet before stopping. */
+const PHONE_MIC = { maxMs: 20000, quietMs: 2500, forPhone: true };
+
+/** "9876543210" -> "9 8 7 6 5, 4 3 2 1 0": read one digit at a time, with a breath in the middle. */
+const spaced = (d) => d.length === 10 ? `${d.slice(0, 5).split('').join(' ')}, ${d.slice(5).split('').join(' ')}` : d.split('').join(' ');
+
+/**
+ * New customer: say the mobile number and it fills the box. Digits may come as numbers or words
+ * (Tamil, Tanglish, English, "double 5"); if only part of it is heard, that part is kept and the rest asked for.
+ */
 function listenForNewPhone() {
   const s = state.sheet;
   if (!s) return;
@@ -1268,14 +1297,35 @@ function listenForNewPhone() {
   s.listeningForNew = true;
   voiceTarget = (text) => {
     s.listeningForNew = false; voiceTarget = null;
-    const ph = findMobileIn(text);
-    if (ph) s.newPhone = ph;
+    if (state.sheet !== s) return;
+    const heard = spokenDigits(text);
+    const digits = (s.phoneSoFar ?? '') + heard;
+    const ph = mobile(digits) ?? mobile(heard) ?? findMobileIn(text);
+    if (ph) {
+      Object.assign(s, { phoneSoFar: '', phoneTries: 0, newPhone: ph, error: null });
+      renderSheet();
+      // Read it back; hands-free, "sari" adds the customer, "venda" asks for the number again.
+      askThen(s, `${t('phoneLabel')} ${spaced(ph)}. ${t('sayConfirm')}`, () => yesNoThen(s, 1, {
+        ready: () => !s.customerId && !!mobile(s.newPhone),
+        yes: () => addCustomer(s.newName, s.newPhone),
+        no: () => { s.newPhone = ''; renderSheet(); askThen(s, t('sayPhoneAgainShort'), listenForNewPhone); },
+      }));
+      return;
+    }
+    if (heard && digits.length < 10 && (s.phoneTries ?? 0) < 2) {
+      // Part of the number (they paused, or the mic stopped early): keep it, ask for the rest.
+      Object.assign(s, { phoneSoFar: digits, newPhone: digits, phoneTries: (s.phoneTries ?? 0) + 1, error: null });
+      renderSheet();
+      askThen(s, t('sayRestOfPhone', { digits: spaced(digits), left: 10 - digits.length }), listenForNewPhone);
+      return;
+    }
+    Object.assign(s, { phoneSoFar: '', phoneTries: 0 });
+    if (heard) { s.newPhone = digits; s.error = t('badPhone', { name: s.newName }); }
     renderSheet();
-    if (!mobile(s.newPhone)) speak(t('needPhone', { name: s.newName }));
-    else speak(`${t('phoneLabel')} ${s.newPhone.split('').join(' ')}. ${t('sayConfirm')}`);
+    speak(heard ? t('sayPhoneAgain', { digits: spaced(digits) }) : t('needPhone', { name: s.newName }));
   };
   renderSheet();
-  toggleMic();
+  toggleMic(PHONE_MIC);
 }
 
 /** The sheet's own mic: the next thing heard is a phone number (to pick among same-name customers), not a new entry. */
@@ -1284,9 +1334,9 @@ function listenForPhone() {
   if (!s) return;
   if (s.listeningForPhone) { toggleMic(); return; }
   s.listeningForPhone = true;
-  voiceTarget = (text) => { s.listeningForPhone = false; voiceTarget = null; pickByPhone(text); };
+  voiceTarget = (text) => { s.listeningForPhone = false; voiceTarget = null; pickByPhone(spokenDigits(text) || text); };
   renderSheet();
-  toggleMic();
+  toggleMic(PHONE_MIC);
 }
 
 /** "98765 43210", "+91 98765-43210", "098765 43210" -> "9876543210"; null if not a mobile number (the server checks again). */
@@ -1302,7 +1352,7 @@ function findMobileIn(text) {
     const phone = mobile(m[0]);
     if (phone) return phone;
   }
-  return null;
+  return mobile(spokenDigits(text)); // said in words: "nine eight seven…", "ஒன்பது எட்டு…"
 }
 
 /** "9876543210" -> "98765 43210". */
@@ -1322,6 +1372,7 @@ async function addCustomer(name, phone) {
     state.customers.push(customer);
     Object.assign(s, { customerId: customer.id, customerName: customer.name, customerPhone: customer.phone, picking: false, search: '', pickMsg: null });
     loadRecent();
+    if (s.fromMic && !s.wholeBalance) { renderSheet(); speakDraft(s); } // carry on: read the entry back
   } catch (e) {
     const ids = e.customerIds ?? [];
     const found = state.customers.filter((c) => ids.includes(c.id));
