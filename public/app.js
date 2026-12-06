@@ -1,7 +1,7 @@
 // Voice Khata — shopkeeper app. Plain ES modules, no framework, no build step.
 // All user/server text is inserted with textContent (via h()), never innerHTML.
 
-import { rupeesToPaise, paiseToInput, formatPaise, niceName, newKey, shortDate, portionPaise, spokenRupees, yesNo, spokenDigits } from './lib.js';
+import { rupeesToPaise, paiseToInput, formatPaise, niceName, newKey, shortDate, portionPaise, spokenRupees, yesNo, spokenDigits, isStop } from './lib.js';
 import { makeT } from './i18n.js';
 import { startRecording } from './recorder.js';
 import { pinInfo, setPin, clearPin, checkPin, validPin } from './pin.js';
@@ -19,6 +19,7 @@ const state = {
   sheet: null,           // the draft being confirmed
   speakAnswers: localStorage.getItem(LS.speak) === '1', // read answers aloud (shopkeeper's choice)
   handsFree: localStorage.getItem(LS.handsFree) !== '0', // after a mic entry is read back, listen for sari / venda (on unless turned off)
+  voiceMode: false,      // end-to-end voice: after every turn the mic opens again by itself, until "போதும்"
   locked: !!pinInfo(),   // PIN lock: locked when the app opens, and after being left alone
   lockAfter: Number(localStorage.getItem(LS.lockAfter)) || 5, // minutes
   pinForm: null,         // Settings: 'set' | 'change' | 'remove'
@@ -296,6 +297,7 @@ document.addEventListener('visibilitychange', () => {
 
 function lock() {
   state.locked = true;
+  state.voiceMode = false;
   if (state.listening) rec?.stop();
   if (recording) toggleServerMic();
   if ('speechSynthesis' in window) speechSynthesis.cancel();
@@ -462,8 +464,59 @@ let rec = null;
 /** Where the next thing heard goes: normally a new draft; the card's own mic sets it to "pick by phone number". */
 let voiceTarget = null;
 function onHeard(text) {
+  misses = 0;
   const target = voiceTarget;
+  if (state.voiceMode && isStop(text)) { if (target) { voiceTarget = null; clearListeningFlags(); } stopVoiceMode(); return; }
   if (target) target(text); else makeDraft(text, true);
+}
+
+// ---------- voice mode: the whole job by voice, no taps ----------
+
+let misses = 0; // listens in a row that heard nothing
+
+function startVoiceMode() {
+  state.voiceMode = true;
+  misses = 0;
+  updateDock();
+  speak(t('sayListening'), cue(() => { if (canListen()) toggleMic(); }));
+}
+
+function stopVoiceMode(silent = false) {
+  state.voiceMode = false;
+  updateDock();
+  if (!silent) speak(t('sayVoiceOff'));
+}
+
+/** Free to open the mic: nothing listening, transcribing or waiting already, and the app is on screen. */
+const canListen = () => !state.listening && !recording && !state.busy && !voiceTarget && !document.hidden && !state.locked;
+
+/** A short beep, then fn: so the shopkeeper knows the mic is open now. The beep ends before recording starts. */
+function cue(fn) {
+  return () => {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = 880;
+      g.gain.setValueAtTime(0.08, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.12);
+      o.connect(g).connect(ctx.destination);
+      o.start();
+      o.stop(ctx.currentTime + 0.12);
+      setTimeout(() => { ctx.close(); fn(); }, 250);
+    } catch { fn(); }
+  };
+}
+
+/** A turn is over (saved, cancelled, answered): in voice mode, say it, then listen for the next one. */
+function endTurn(say) {
+  if (!state.voiceMode) { if (say) speak(say); return; }
+  const next = cue(() => { if (state.voiceMode && canListen()) toggleMic(); });
+  if (say) speak(say, next); else next();
+}
+
+function clearListeningFlags() {
+  const s = state.sheet;
+  if (s) { s.listeningForPhone = false; s.listeningForNew = false; s.listeningYesNo = false; s.listeningFor = null; renderSheet(); }
 }
 
 /** Speak replies when the shopkeeper used the mic (hands busy, eyes elsewhere), or always if they turned that on. */
@@ -476,11 +529,11 @@ function speakDraft(s) {
   if (!s.customerId) {
     if (s.candidates?.length) askThen(s, t('sayWhich', { name }), listenForPhone);
     else if (name) askThen(s, t('sayNewCustomer', { name }), listenForNewPhone);
-    else speak(t('sayWhose'));
+    else askThen(s, t('sayWhose'), () => listenFor(s, 'name'));
     return;
   }
   const paise = rupeesToPaise(s.amountInput);
-  if (!paise) { speak(t('sayHowMuch', { name })); return; }
+  if (!paise) { askThen(s, t('sayHowMuch', { name }), () => listenFor(s, 'amount')); return; }
   const amount = spokenRupees(paise);
   askToConfirm(s, s.kind === 'payment'
     ? t('sayDraftPayment', { name, amount }) + (s.appliesTo ? ' ' + t('sayFor', { item: itemOr(s.appliesTo.note) }) : '') + '. ' + t('sayConfirm')
@@ -488,12 +541,17 @@ function speakDraft(s) {
 }
 /** The mic stopped without hearing anything: whatever was waiting for an answer stops waiting. */
 function voiceEnded() {
-  if (!voiceTarget) return;
+  const was = voiceTarget;
   voiceTarget = null;
+  if (was) clearListeningFlags();
+  if (!state.voiceMode) return;
+  // Voice mode: nobody answered. Ask again once; twice in a row, switch voice mode off (saves battery and credit).
+  if (++misses >= 2) { stopVoiceMode(); return; }
   const s = state.sheet;
-  if (s?.listeningForPhone || s?.listeningForNew || s?.listeningYesNo) {
-    s.listeningForPhone = false; s.listeningForNew = false; s.listeningYesNo = false; renderSheet();
-  }
+  if (s && !s.customerId) speakDraft(s);
+  else if (s && canSave(s)) askToConfirm(s, t('sayConfirm'));
+  else if (s) speakDraft(s);
+  else endTurn(null);
 }
 
 // ---------- hands-free: "Is this right?" -> "sari" saves, "venda" cancels ----------
@@ -503,12 +561,59 @@ const canSave = (s) => !!(s && s.customerId && rupeesToPaise(s.amountInput) && !
 
 /** Speak the read-back; when it ends, listen for sari / venda (only for mic entries, and only if it can be saved). */
 function askToConfirm(s, text) {
-  if (!state.handsFree || !s.fromMic || !canSave(s)) { speak(text); return; }
-  speak(text, () => listenYesNo(s, 1));
+  if (!handsFreeFor(s) || !canSave(s)) { speak(text); return; }
+  speak(text, cue(() => listenYesNo(s, 1)));
 }
 
+/** Answers are listened for by themselves: voice mode, or a mic entry with hands-free on. */
+const handsFreeFor = (s) => state.voiceMode || (state.handsFree && !!s?.fromMic);
+
 function listenYesNo(s, tries) {
-  yesNoThen(s, tries, { ready: () => canSave(s), yes: confirmSheet, no: () => { closeSheet(); speak(t('sayNotSaved')); } });
+  yesNoThen(s, tries, {
+    ready: () => canSave(s),
+    yes: confirmSheet,
+    no: () => { closeSheet(); endTurn(t('sayNotSaved')); },
+    // Neither: maybe a correction ("illa, 90 rupees", "100"): change the amount and read it back.
+    other: async (text) => {
+      const amt = await amountIn(text);
+      if (!amt || state.sheet !== s) return false;
+      Object.assign(s, { amountInput: paiseToInput(amt.paise), draftPaise: amt.paise, amountText: amt.text, amountTouched: true });
+      renderSheet();
+      speakDraft(s);
+      return true;
+    },
+  });
+}
+
+/** The one money amount in what was said, or null. */
+async function amountIn(text) {
+  try { return (await api('POST', '/api/amounts', { text: text.slice(0, 300) })).amount; } catch { return null; }
+}
+
+/** The card is missing the customer or the amount: listen for just that. */
+function listenFor(s, what, tries = 1) {
+  if (!micFree(s)) return;
+  s.listeningFor = what;
+  voiceTarget = async (text) => {
+    s.listeningFor = null; voiceTarget = null;
+    if (state.sheet !== s) return;
+    if (what === 'amount') {
+      const amt = await amountIn(text);
+      if (state.sheet !== s) return;
+      if (amt) {
+        Object.assign(s, { amountInput: paiseToInput(amt.paise), draftPaise: amt.paise, amountText: amt.text, amountTouched: true });
+        recompute(s); renderSheet(); speakDraft(s);
+      } else if (tries < 2) askThen(s, t('sayHowMuch', { name: s.customerName ?? '' }), () => listenFor(s, 'amount', tries + 1));
+      else renderSheet();
+      return;
+    }
+    // A name: draft again from the name plus what was said before, so nothing already heard is lost.
+    const s2 = s;
+    closeSheet();
+    makeDraft(`${text} ${s2.transcript ?? ''}`.trim(), true);
+  };
+  renderSheet();
+  toggleMic();
 }
 
 /** Mic free and the card still waiting: nothing else is listening, and the shopkeeper hasn't moved on. */
@@ -516,24 +621,26 @@ const micFree = (s) => state.sheet === s && !state.listening && !recording && !s
 
 /** Hands-free: say a question, then run next() (which listens for the answer). */
 function askThen(s, text, next) {
-  if (!state.handsFree || !s.fromMic) { speak(text); return; }
-  speak(text, () => { if (micFree(s)) next(); });
+  if (!handsFreeFor(s)) { speak(text); return; }
+  speak(text, cue(() => { if (micFree(s)) next(); }));
 }
 
 /** Listen for sari / venda and run yes() or no(); an unclear answer is asked once more. */
-function yesNoThen(s, tries, { ready, yes, no }) {
+function yesNoThen(s, tries, { ready, yes, no, other }) {
   // The shopkeeper may have tapped something, closed the card, or started the mic themselves meanwhile.
   if (!micFree(s) || !ready()) return;
   s.listeningYesNo = true;
-  voiceTarget = (text) => {
+  voiceTarget = async (text) => {
     s.listeningYesNo = false; voiceTarget = null;
     if (state.sheet !== s) return;
     const a = yesNo(text);
     if (a === 'yes' && ready()) { yes(); return; }
+    if (a !== 'yes' && other && await other(text)) return; // a correction was understood
+    if (state.sheet !== s) return;
     if (a === 'no') { no(); return; }
     renderSheet();
     // Heard something else: ask once more, then leave the buttons to them.
-    if (tries < 2) speak(t('sayYesOrNo'), () => yesNoThen(s, tries + 1, { ready, yes, no }));
+    if (tries < 2) speak(t('sayYesOrNo'), cue(() => yesNoThen(s, tries + 1, { ready, yes, no, other })));
   };
   renderSheet();
   toggleMic({ maxMs: 5000 });
@@ -553,6 +660,7 @@ function renderDock() {
     h('div', { class: 'live', id: 'live' }),
     h('button', { class: 'mic', id: 'mic', 'aria-label': t('tapToSpeak'), onclick: toggleMic }, '🎤'),
     h('div', { class: 'mic-label', id: 'micLabel' }),
+    h('button', { class: 'btn voice-mode', id: 'voiceModeBtn', type: 'button', onclick: () => state.voiceMode ? stopVoiceMode() : startVoiceMode() }),
     h('form', {
       class: 'typebar',
       onsubmit: (ev) => {
@@ -576,6 +684,12 @@ function updateDock() {
   document.getElementById('micLabel').textContent =
     state.busy ? t('thinking') : state.listening ? t('listening') : state.micMsg || t('tapToSpeak');
   document.getElementById('sheetMic')?.classList.toggle('on', state.listening);
+  const vm = document.getElementById('voiceModeBtn');
+  if (vm) {
+    vm.classList.toggle('on', state.voiceMode);
+    vm.setAttribute('aria-pressed', String(state.voiceMode));
+    vm.textContent = state.voiceMode ? t('voiceModeOn') : t('voiceModeStart');
+  }
 }
 
 // Server speech: record WAV here, our server turns it into text (Sarvam or IndicConformer).
@@ -711,10 +825,16 @@ const heardNothingUseful = (d) => d.intent === 'entry' && !d.customer.match && !
 function askAgain(text, fromMic) {
   toast(t('notUnderstood', { text }));
   // Hands-free: listen once more by itself; after a second miss, wait for them to tap the mic.
+  if (state.voiceMode) {
+    // Three misunderstood sentences in a row (chatter, TV): stop listening rather than loop.
+    if (++asked >= 3) { asked = 0; stopVoiceMode(); return; }
+    endTurn(t('sayAgain'));
+    return;
+  }
   const again = fromMic && state.handsFree && asked < 1;
   asked = again ? asked + 1 : 0;
   if (!talk(fromMic)) return;
-  speak(t('sayAgain'), () => { if (again && !state.sheet && !state.listening && !recording && !state.busy) toggleMic(); });
+  speak(t('sayAgain'), cue(() => { if (again && !state.sheet && canListen()) toggleMic(); }));
 }
 
 // ---------- answer sheet: "Ravi paid ah?" / "Ravi anna bill anuppu" ----------
@@ -923,12 +1043,15 @@ function openAnswer(a, fromMic = false) {
   // The plain balance question: say the total now and the AI's explanation when it arrives.
   // Other questions: the fixed answer already is the answer, so it is spoken at once; the AI's wording is shown (🔊 reads it).
   const plainBalance = !shopWide && !asked;
-  if (voice) {
+  if (state.voiceMode) {
+    // Voice mode: say the fixed answer now (the AI wording would arrive while we're already listening), then listen.
+    endTurn(fixedSay && (shopWide || a.status === 'matched') ? fixedSay : head);
+  } else if (voice) {
     if (smart && plainBalance) speak(balanceTwo(acc.customer.name, acc.bill.balancePaise).say);
     else if (fixedSay && (shopWide || a.status === 'matched')) speak(fixedSay);
     else if (head) speak(head);
   }
-  if (smart) loadSmartReply(a, acc, sheet, say, voice && plainBalance, fixedSay);
+  if (smart) loadSmartReply(a, acc, sheet, say, voice && plainBalance && !state.voiceMode, fixedSay);
 }
 
 async function loadSmartReply(a, acc, sheet, say, speakIt, fallbackSay) {
@@ -1007,7 +1130,7 @@ function openManual(c, kind, transcript = null) {
 }
 
 function closeSheet() {
-  if (state.sheet?.listeningForPhone || state.sheet?.listeningForNew || state.sheet?.listeningYesNo) dropListening();
+  if (state.sheet?.listeningForPhone || state.sheet?.listeningForNew || state.sheet?.listeningYesNo || state.sheet?.listeningFor) dropListening();
   state.sheet = null;
   document.querySelector('.backdrop')?.remove();
 }
@@ -1104,7 +1227,7 @@ function openReceipt(customer, bill, paidPaise, fromMic = false) {
       h('button', { class: 'btn primary grow', type: 'button', onclick: closeSheet }, t('ansDone'))));
   const backdrop = h('div', { class: 'backdrop', onclick: (ev) => { if (ev.target === backdrop) closeSheet(); } }, sheet);
   document.body.append(backdrop);
-  if (talk(fromMic)) speak(say);
+  if (talk(fromMic) || state.voiceMode) endTurn(say);
 }
 
 function renderSheet() {
@@ -1239,6 +1362,7 @@ function renderSheet() {
       h('label', {}, t('item'), h('input', { value: s.item, maxlength: 200, oninput: (ev) => { s.item = ev.target.value; s.noteTouched = true; } }))),
     s.error && h('div', { class: 'err' }, s.error),
     s.listeningYesNo && h('p', { class: 'yesno', role: 'status' }, t('yesNoListening')),
+    s.listeningFor && h('p', { class: 'yesno', role: 'status' }, t(s.listeningFor === 'amount' ? 'listeningAmount' : 'listeningName')),
     h('div', { class: 'actions' },
       h('button', { class: 'btn', type: 'button', onclick: closeSheet }, t('cancel')),
       confirmBtn));
@@ -1441,7 +1565,7 @@ async function confirmSheet() {
     } else {
       const done = doneMessage(s, paise, r.balancePaise);
       toast('✓ ' + done.text, { label: t('undo'), fn: () => undoEntry(r.entry.id) });
-      if (talk(s.fromMic)) speak(done.say);
+      if (talk(s.fromMic) || state.voiceMode) endTurn(done.say);
     }
     refresh();
   } catch (e) {
@@ -1450,7 +1574,7 @@ async function confirmSheet() {
       saveQueue();
       closeSheet();
       toast(t('savedOffline'), { label: t('undo'), fn: () => { state.queue = state.queue.filter((q) => q.idempotencyKey !== body.idempotencyKey); saveQueue(); render(); } });
-      if (talk(s.fromMic)) speak(t('savedOffline'));
+      if (talk(s.fromMic) || state.voiceMode) endTurn(t('savedOffline'));
       render();
     } else {
       s.saving = false;

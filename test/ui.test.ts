@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { openDb } from '../src/db.ts';
 import { createApp } from '../src/server/app.ts';
 import { rupeesToPaise as serverParse } from '../src/money.ts';
-import { rupeesToPaise, paiseToInput, formatPaise, niceName, yesNo, spokenDigits } from '../public/lib.js';
+import { rupeesToPaise, paiseToInput, formatPaise, niceName, yesNo, spokenDigits, isStop } from '../public/lib.js';
 import { silenceDetector } from '../public/recorder.js';
 
 test('browser rupee parser agrees with the server parser', () => {
@@ -55,6 +55,11 @@ test('recording stops by itself after speech and a short quiet, or when nobody s
   assert.equal(run([...Array(10).fill(0.006), ...talk(10), ...Array(30).fill(0.006)]), 10 + 10 + 12 - 1);
 });
 
+test('stop words end voice mode only when said on their own', () => {
+  for (const w of ['போதும்', 'stop', 'Podhum', 'நிறுத்து', 'சரி போதும்']) assert.equal(isStop(w), true, w);
+  for (const w of ['', 'Ravi 50 rupees', 'bus stop kitta irukura Ravi 50 rupees']) assert.equal(isStop(w), false, w);
+});
+
 test('phone numbers said in words become digits', () => {
   const cases: Array<[string, string]> = [
     ['9876543210.', '9876543210'],
@@ -96,4 +101,17 @@ test('no files outside the whitelist are served', async () => {
   for (const p of ['/../package.json', '/%2e%2e/package.json', '/public/app.js', '/khata.db', '/src/db.ts']) {
     assert.equal((await fetch(base + p)).status, 404, p);
   }
+});
+
+test('voice follow-ups: the amount in a short answer or a correction', async () => {
+  const shop = await (await fetch(base + '/api/shops', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'S' }) })).json() as any;
+  const amounts = async (text: string) => (await (await fetch(base + '/api/amounts', {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${shop.token}` }, body: JSON.stringify({ text }),
+  })).json()) as any;
+  assert.equal((await amounts('80 rupees')).amount.paise, 8000);
+  assert.equal((await amounts('illa, 90 ரூபாய்')).amount.paise, 9000);
+  assert.equal((await amounts('ஐம்பது')).amount?.paise, 5000);
+  assert.equal((await amounts('2 kg 120 rupees')).amount.paise, 12000); // 2 kg is a quantity
+  assert.equal((await amounts('sari')).amount, null);
+  assert.equal((await amounts('98765 43210')).amount, null); // a phone number is not money
 });

@@ -99,3 +99,12 @@ export function spokenDigits(text) {
   }
   return out;
 }
+
+const STOP_WORDS = new Set(['stop', 'enough', 'niruthu', 'nirutthu', 'niruthunga', 'podhum', 'pothum', 'podum',
+  'நிறுத்து', 'நிறுத்துங்க', 'போதும்', 'ஸ்டாப்']);
+
+/** "போதும்" / "stop" said on its own: end voice mode. A longer sentence with "stop" in it is not this. */
+export function isStop(text) {
+  const words = String(text ?? '').toLowerCase().split(/[^\p{L}\p{M}]+/u).filter(Boolean);
+  return words.length > 0 && words.length <= 3 && words.some((w) => STOP_WORDS.has(w));
+}

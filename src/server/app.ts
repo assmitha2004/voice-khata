@@ -12,7 +12,7 @@ import {
 import { createShopWithToken, shopForToken } from '../auth.ts';
 import { draftFromSpeech, applyLedgerContext, type CreditOption, type LocalModel } from '../parse/index.ts';
 import { smartReplyFor, factsFor, planLastPayment, planLastPurchase, planPeriod, planTopDebtors, planCollection, type ReplyPlan } from '../parse/reply.ts';
-import { pickByPhone } from '../parse/phone.ts';
+import { pickByPhone, moneyScan } from '../parse/phone.ts';
 import { SHOP_ASKS, ASKS, PERIODS, type Ask, type Period } from '../parse/asks.ts';
 import { lastPayment, lastPurchase, periodTotals, topDebtors, type LedgerLine } from '../queries.ts';
 import { customersCsv, entriesCsv, shopExport } from '../export.ts';
@@ -69,6 +69,7 @@ const Bodies = {
   speak: z.strictObject({ text: z.string().trim().min(1).max(MAX_SPEAK_CHARS), lang: z.enum(['ta', 'en']) }),
   pickByPhone: z.strictObject({ candidateIds: z.array(z.number().int().positive()).min(1).max(20), spoken: z.string().min(1).max(300) }),
   draft: z.strictObject({ transcript: z.string().min(1).max(500) }),
+  amounts: z.strictObject({ text: z.string().min(1).max(300) }),
   reply: z.strictObject({
     customerId: z.number().int().positive().nullish(), transcript: z.string().min(1).max(500), lang: z.enum(['ta', 'en']),
     ask: z.enum(ASKS).nullish(), period: z.enum(PERIODS).nullish(), item: z.string().max(100).nullish(),
@@ -327,6 +328,22 @@ export function createApp(opts: AppOptions) {
   });
 
   // Speech -> draft. Nothing is saved here; the app shows the draft and the shopkeeper confirms.
+  // Voice follow-ups: "how much?" -> "80 rupees", or a correction at confirm ("illa, 90"). Our number
+  // scanner only (no AI): fast, and the amount is always words actually said. Quantities ("2 kg") and
+  // phone numbers are not money.
+  route('POST', /^\/api\/amounts$/, true, ({ body }) => {
+    const b = parse(Bodies.amounts, body);
+    const scan = moneyScan(b.text.normalize('NFC'));
+    const money = scan.amounts.filter((a) => !a.unitFollows);
+    const marked = money.filter((a) => a.currencyMarked);
+    const best = marked.length === 1 ? marked[0] : money.length === 1 ? money[0] : null;
+    return [200, {
+      amount: best && { paise: best.paise, text: best.text },
+      options: money.map((a) => ({ paise: a.paise, text: a.text })),
+      unclear: scan.unclear.length > 0,
+    }];
+  });
+
   route('POST', /^\/api\/drafts$/, true, async ({ shop, body }) => {
     const b = parse(Bodies.draft, body);
     if (!limiter(shop!.id)) throw new HttpError(429, 'RATE_LIMITED', 'too many drafts, wait a moment');
