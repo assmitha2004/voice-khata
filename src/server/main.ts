@@ -25,6 +25,7 @@ import { createApp } from './app.ts';
 import { scheduleBackups } from '../backup.ts';
 import { MODEL, MODELS } from '../parse/index.ts';
 import { warmLocalModel } from '../parse/local.ts';
+import { sarvamSpeaker } from './tts.ts';
 import { SARVAM_MODES, localTranscriber, sarvamTranscriber, type SarvamMode, type Transcriber } from './stt.ts';
 
 const port = Number(process.env.PORT ?? 3000);
@@ -47,11 +48,16 @@ const transcriber: Transcriber | null =
   : process.env.STT_URL ? localTranscriber(process.env.STT_URL, log)
   : null;
 
+// Natural Tamil voice for replies (same Sarvam key). SARVAM_VOICE=off keeps the phone's own voice.
+const speaker = process.env.SARVAM_API_KEY && process.env.SARVAM_VOICE !== 'off'
+  ? sarvamSpeaker({ apiKey: process.env.SARVAM_API_KEY, voice: process.env.SARVAM_VOICE, model: process.env.SARVAM_TTS_MODEL, pace: process.env.SARVAM_PACE ? Number(process.env.SARVAM_PACE) : undefined, log })
+  : null;
+
 const localModel = !anthropic && process.env.OLLAMA_MODEL
   ? { url: process.env.OLLAMA_URL || 'http://127.0.0.1:11434', model: process.env.OLLAMA_MODEL }
   : null;
 
-const app = createApp({ db, anthropic, claudeModel, localModel, transcriber, publicUrl: process.env.PUBLIC_URL ?? `http://localhost:${port}` });
+const app = createApp({ db, anthropic, claudeModel, localModel, transcriber, speaker, publicUrl: process.env.PUBLIC_URL ?? `http://localhost:${port}` });
 // HTTPS (phones only allow the mic on https): on when `npm run cert` has made certs/.
 const certDir = process.env.CERT_DIR || './certs';
 const tls = existsSync(join(certDir, 'server.crt')) && existsSync(join(certDir, 'server.key'))
@@ -92,7 +98,7 @@ server.listen(port, () => {
   const lan = Object.entries(networkInterfaces()).filter(([name]) => !/^(docker|br-|veth|virbr|tailscale)/.test(name))
     .flatMap(([, l]) => l ?? [])
     .filter((a) => a.family === 'IPv4' && !a.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)).map((a) => a.address);
-  console.log(`Voice Khata listening on http://localhost:${port}  (AI drafts: ${anthropic ? `Claude ${claudeModel}` : localModel ? `local ${localModel.model} at ${localModel.url}` : 'offline rules'}; speech: ${transcriber ? transcriber.label : 'browser'})`);
+  console.log(`Voice Khata listening on http://localhost:${port}  (AI drafts: ${anthropic ? `Claude ${claudeModel}` : localModel ? `local ${localModel.model} at ${localModel.url}` : 'offline rules'}; speech: ${transcriber ? transcriber.label : 'browser'}; voice: ${speaker ? speaker.label : 'phone'})`);
   if (httpsServer) console.log(`  On your phone (same Wi-Fi), with the mic: ${lan.map((ip) => `https://${ip}:${httpsPort}`).join('  ') || `https://<this computer's IP>:${httpsPort}`}`);
   else console.log(`  Phone mic needs https: run  npm run cert  once, then restart.`);
 });

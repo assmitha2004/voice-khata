@@ -18,6 +18,7 @@ import { lastPayment, lastPurchase, periodTotals, topDebtors, type LedgerLine } 
 import { customersCsv, entriesCsv, shopExport } from '../export.ts';
 import { istDate } from '../backup.ts';
 import { upiPayLink } from '../upi.ts';
+import { TtsError, MAX_SPEAK_CHARS, type Speaker } from './tts.ts';
 import { SttError, localTranscriber, loudestRms, MIN_SPEECH_RMS, type Transcriber } from './stt.ts';
 
 export interface AppOptions {
@@ -38,6 +39,10 @@ export interface AppOptions {
   sttUrl?: string | null;
   /** Max transcriptions per shop per minute. */
   transcribesPerMinute?: number;
+  /** Server text-to-speech (Sarvam Bulbul, see tts.ts). Unset: the phone's own voice reads replies. */
+  speaker?: Speaker | null;
+  /** Max read-alouds per shop per minute. */
+  speaksPerMinute?: number;
   log?: (msg: string) => void;
 }
 
@@ -61,6 +66,7 @@ const Bodies = {
   createShop: z.strictObject({ name: z.string().min(1).max(100), upiVpa: z.string().max(256).nullish() }),
   addCustomer: z.strictObject({ name: z.string().min(1).max(100), phone: z.string().max(20).nullish() }),
   updateCustomer: z.strictObject({ phone: z.string().max(20).nullish() }),
+  speak: z.strictObject({ text: z.string().trim().min(1).max(MAX_SPEAK_CHARS), lang: z.enum(['ta', 'en']) }),
   pickByPhone: z.strictObject({ candidateIds: z.array(z.number().int().positive()).min(1).max(20), spoken: z.string().min(1).max(300) }),
   draft: z.strictObject({ transcript: z.string().min(1).max(500) }),
   reply: z.strictObject({
@@ -118,6 +124,8 @@ export function createApp(opts: AppOptions) {
   const shareUrl = (token: string) => `${publicUrl}/c/${token}`;
   const limiter = rateLimiter(opts.draftsPerMinute ?? 30);
   const sttLimiter = rateLimiter(opts.transcribesPerMinute ?? 30);
+  const ttsLimiter = rateLimiter(opts.speaksPerMinute ?? 60);
+  const speaker = opts.speaker ?? null;
   const transcriber = opts.transcriber ?? (opts.sttUrl ? localTranscriber(opts.sttUrl, log) : null);
   const sttErrors = {
     unavailable: [503, 'STT_UNAVAILABLE'], bad_audio: [400, 'BAD_AUDIO'], rate_limited: [429, 'RATE_LIMITED'], failed: [502, 'STT_FAILED'],
@@ -182,7 +190,7 @@ export function createApp(opts: AppOptions) {
   });
 
   route('GET', /^\/api\/shop$/, true, ({ shop }) =>
-    [200, { shop: shopOut(shop!), features: { serverSpeech: transcriber !== null, smartReplies: !!(opts.anthropic || opts.localModel) } }]);
+    [200, { shop: shopOut(shop!), features: { serverSpeech: transcriber !== null, serverVoice: speaker !== null, smartReplies: !!(opts.anthropic || opts.localModel) } }]);
 
   // Audio -> text (Sarvam or IndicConformer). The audio is passed through and never stored or logged.
   // The shop's customer names go along as hints so the service spells them right.
@@ -203,6 +211,19 @@ export function createApp(opts: AppOptions) {
     }
     return [200, { transcript: text.normalize('NFC').trim().slice(0, 500) }];
   }, false);
+
+  // Text -> natural Tamil/English voice (Sarvam). The phone falls back to its own voice if this fails.
+  route('POST', /^\/api\/speak$/, true, async ({ shop, body }) => {
+    if (!speaker) throw new HttpError(503, 'TTS_UNAVAILABLE', 'server voice is not set up');
+    if (!ttsLimiter(shop!.id)) throw new HttpError(429, 'RATE_LIMITED', 'too many read-alouds, wait a moment');
+    const b = parse(Bodies.speak, body);
+    try {
+      return [200, new AudioReply(await speaker.speak(b.text.normalize('NFC'), b.lang), 'audio/mpeg')];
+    } catch (e) {
+      if (e instanceof TtsError) throw new HttpError(502, 'TTS_FAILED', e.message);
+      throw e;
+    }
+  });
 
   route('GET', /^\/api\/customers$/, true, ({ shop }) =>
     [200, { customers: listCustomers(db, shop!.id).map(customerOut) }]);
@@ -463,7 +484,7 @@ const MIME: Record<string, string> = {
   webmanifest: 'application/manifest+json', svg: 'image/svg+xml',
 };
 const PAGE_HEADERS = {
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   'Permissions-Policy': 'microphone=(self), camera=(), geolocation=()',
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
@@ -527,8 +548,23 @@ export class FileReply {
   constructor(body: string, type: string, filename: string) { this.body = body; this.type = type; this.filename = filename; }
 }
 
+export class AudioReply {
+  readonly body: Uint8Array; readonly type: string;
+  constructor(body: Uint8Array, type: string) { this.body = body; this.type = type; }
+}
+
 function send(res: ServerResponse, status: number, payload: unknown, isPublic = false): void {
   if (res.headersSent) return;
+  if (payload instanceof AudioReply) {
+    res.writeHead(status, {
+      'Content-Type': payload.type,
+      'Content-Length': payload.body.length,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(payload.body);
+    return;
+  }
   if (payload instanceof FileReply) {
     const buf = Buffer.from(payload.body, 'utf8');
     res.writeHead(status, {

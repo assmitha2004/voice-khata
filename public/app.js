@@ -102,6 +102,7 @@ async function refresh() {
     const [s, c] = await Promise.all([api('GET', '/api/shop'), api('GET', '/api/customers')]);
     state.shop = s.shop;
     state.serverSpeech = !!s.features?.serverSpeech;
+    state.serverVoice = !!s.features?.serverVoice;
     state.smartReplies = !!s.features?.smartReplies;
     state.customers = c.customers;
     const m = /^#\/c\/(\d+)$/.exec(location.hash);
@@ -666,8 +667,11 @@ async function makeDraft(text, fromMic = false) {
   updateDock();
   try {
     const { draft, answer } = await api('POST', '/api/drafts', { transcript: text });
-    if (answer) openAnswer(answer, fromMic);
-    else openFromDraft(draft, fromMic);
+    // A "question" with no customer and not about the whole shop: usually chatter the AI took for a question.
+    if (answer && answer.status === 'no_name' && !answer.shop) askAgain(text, fromMic);
+    else if (answer) { asked = 0; openAnswer(answer, fromMic); }
+    else if (heardNothingUseful(draft)) askAgain(text, fromMic);
+    else { asked = 0; openFromDraft(draft, fromMic); }
   } catch (e) {
     if (retryable(e)) openManual(null, 'credit', text); // offline: let them fill it in by hand
     else toast(t('error', { msg: e.message }));
@@ -675,6 +679,23 @@ async function makeDraft(text, fromMic = false) {
     state.busy = false;
     updateDock();
   }
+}
+
+// ---------- "didn't understand, say it again" ----------
+
+let asked = 0; // times in a row we asked them to say it again
+
+/** No customer, no number, no amount, not a question: the speech wasn't a khata entry (noise, chatter, wrong words). */
+const heardNothingUseful = (d) => d.intent === 'entry' && !d.customer.match && !d.customer.candidates.length
+  && !d.customer.spokenName && !d.customer.spokenPhone && d.amountPaise == null && !d.amountOptions.length && !d.wholeBalance;
+
+function askAgain(text, fromMic) {
+  toast(t('notUnderstood', { text }));
+  // Hands-free: listen once more by itself; after a second miss, wait for them to tap the mic.
+  const again = fromMic && state.handsFree && asked < 1;
+  asked = again ? asked + 1 : 0;
+  if (!talk(fromMic)) return;
+  speak(t('sayAgain'), () => { if (again && !state.sheet && !state.listening && !recording && !state.busy) toggleMic(); });
 }
 
 // ---------- answer sheet: "Ravi paid ah?" / "Ravi anna bill anuppu" ----------
@@ -722,21 +743,50 @@ async function sendText(text, phone) {
   window.open(`https://wa.me/${to}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
 }
 
-let speaking = null; // the utterance playing now (kept referenced so Chrome still fires its 'end')
+// What is being said now: a token, so a reply that arrives after hush() or a newer speak() stays silent.
+let speaking = null;
+let player = null; // <audio> playing the server voice
 
-/** Say text aloud; onEnd runs when it finishes by itself (not when cut off by hush() or another speak()). */
+/**
+ * Say text aloud; onEnd runs when it finishes by itself (not when cut off by hush() or another speak()).
+ * Uses the clear Sarvam voice from our server when it's set up, else the phone's own voice.
+ */
 function speak(text, onEnd) {
-  if (!('speechSynthesis' in window)) { toast(t('noVoiceOut')); onEnd?.(); return; }
   hush();
+  const me = {};
+  speaking = me;
+  const done = () => { if (speaking === me) { speaking = null; onEnd?.(); } };
+  if (state.serverVoice) serverSpeak(text, me, done).catch(() => { if (speaking === me) deviceSpeak(text, me, done); });
+  else deviceSpeak(text, me, done);
+}
+
+async function serverSpeak(text, me, done) {
+  const res = await fetch('/api/speak', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${state.token}` },
+    body: JSON.stringify({ text: text.slice(0, 1000), lang: state.lang === 'ta' ? 'ta' : 'en' }),
+  });
+  if (!res.ok) throw new Error(String(res.status));
+  const url = URL.createObjectURL(await res.blob());
+  if (speaking !== me) { URL.revokeObjectURL(url); return; }
+  const a = new Audio(url);
+  player = a;
+  a.onended = () => { URL.revokeObjectURL(url); if (player === a) player = null; done(); };
+  await a.play(); // a failure here (e.g. autoplay blocked) falls back to the phone's voice
+}
+
+function deviceSpeak(text, me, done) {
+  if (!('speechSynthesis' in window)) { toast(t('noVoiceOut')); done(); return; }
   const u = new SpeechSynthesisUtterance(text);
   u.lang = state.lang === 'ta' ? 'ta-IN' : 'en-IN';
-  if (onEnd) u.onend = () => { if (speaking === u) { speaking = null; onEnd(); } };
-  speaking = u;
+  u.onend = done; // done() ignores it if this was cut off
+  me.u = u; // keep it referenced so Chrome still fires 'end'
   speechSynthesis.speak(u);
 }
 
 function hush() {
   speaking = null;
+  if (player) { player.pause(); player = null; }
   if ('speechSynthesis' in window) speechSynthesis.cancel();
 }
 
