@@ -27,7 +27,7 @@ export async function warmLocalModel(m: LocalModel, log: (s: string) => void, tr
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         // No messages: Ollama just loads the model and keeps it loaded.
-        body: JSON.stringify({ model: m.model, messages: [], keep_alive: '60m' }),
+        body: JSON.stringify({ model: m.model, messages: [], keep_alive: -1 }), // -1: never unload
         signal: AbortSignal.timeout(180_000),
       });
       if (r.ok) { log(`local AI ready: ${m.model}`); return true; }
@@ -52,7 +52,7 @@ export async function ollamaJson<T>(m: LocalModel, system: string, user: string,
       body: JSON.stringify({
         model: m.model, stream: false, think: false, format: jsonSchema,
         options: { temperature: 0 },
-        keep_alive: '60m', // stay loaded: loading the model takes longer than answering
+        keep_alive: -1, // stay loaded for good: loading the model (~40 s) takes far longer than answering
         messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
       }),
       signal: AbortSignal.timeout(m.timeoutMs ?? 45_000),

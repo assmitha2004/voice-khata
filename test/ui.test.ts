@@ -6,6 +6,7 @@ import { openDb } from '../src/db.ts';
 import { createApp } from '../src/server/app.ts';
 import { rupeesToPaise as serverParse } from '../src/money.ts';
 import { rupeesToPaise, paiseToInput, formatPaise, niceName, yesNo } from '../public/lib.js';
+import { silenceDetector } from '../public/recorder.js';
 
 test('browser rupee parser agrees with the server parser', () => {
   for (const s of ['250', '250.5', '250.05', '1,250', '₹40', '0.10', '19.99', '1000000']) {
@@ -36,6 +37,22 @@ test('hands-free answer: sari saves, venda cancels, anything unclear is neither'
   for (const x of ['', '   ', 'Ravi 50 rupees', 'hmm', 'sarita', 'nothing', 'okra']) {
     assert.equal(yesNo(x), null, x);
   }
+});
+
+test('recording stops by itself after speech and a short quiet, or when nobody speaks', () => {
+  const rate = 16000, block = (amp: number) => Float32Array.from({ length: 1600 }, (_, i) => amp * Math.sin(i / 3)); // 100 ms
+  const run = (amps: number[]) => { const d = silenceDetector({ rate, quietMs: 1200, waitMs: 6000 }); return amps.findIndex((a) => d(block(a))); };
+  const quiet = (n: number) => Array(n).fill(0.003), talk = (n: number) => Array(n).fill(0.2);
+  // background, 2 s speech, then quiet: stops 1.2 s after the speech ends
+  assert.equal(run([...quiet(5), ...talk(20), ...quiet(30)]), 5 + 20 + 12 - 1);
+  // a short pause between words does not stop it
+  assert.equal(run([...quiet(5), ...talk(10), ...quiet(8), ...talk(10), ...quiet(30)]), 5 + 10 + 8 + 10 + 12 - 1);
+  // talking from the very first moment still counts as speech
+  assert.equal(run([...talk(15), ...quiet(30)]), 15 + 12 - 1);
+  // nobody speaks: gives up after 6 s
+  assert.equal(run(quiet(100)), 60 - 1);
+  // a noisy shop (steady fan/traffic) is background, not speech
+  assert.equal(run([...Array(10).fill(0.006), ...talk(10), ...Array(30).fill(0.006)]), 10 + 10 + 12 - 1);
 });
 
 let server: Server, base: string;

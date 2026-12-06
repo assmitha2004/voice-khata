@@ -6,9 +6,11 @@ const TARGET_RATE = 16000;
 /**
  * Start recording. Returns { stop, finished }:
  *  - stop() ends the recording early;
- *  - finished resolves with a WAV Blob when stopped (by stop() or after maxMs).
+ *  - finished resolves with a WAV Blob when stopped: by stop(), after maxMs, or (autoStop) once the
+ *    speaker has talked and then gone quiet for quietMs, or nobody spoke within waitMs.
+ * Shorter audio = quicker text back, and no need to tap stop.
  */
-export async function startRecording({ maxMs = 15000 } = {}) {
+export async function startRecording({ maxMs = 15000, autoStop = true, quietMs = 1200, waitMs = 6000 } = {}) {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
   });
@@ -16,7 +18,12 @@ export async function startRecording({ maxMs = 15000 } = {}) {
   const source = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(4096, 1, 1);
   const chunks = [];
-  proc.onaudioprocess = (e) => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  const vad = autoStop ? silenceDetector({ rate: ctx.sampleRate, quietMs, waitMs }) : null;
+  proc.onaudioprocess = (e) => {
+    const block = new Float32Array(e.inputBuffer.getChannelData(0));
+    chunks.push(block);
+    if (vad?.(block)) setTimeout(stop, 0);
+  };
   source.connect(proc);
   proc.connect(ctx.destination); // required for onaudioprocess to fire; the output is silence
 
@@ -37,6 +44,29 @@ export async function startRecording({ maxMs = 15000 } = {}) {
     resolve(encodeWav(downsample(concat(chunks), rate, TARGET_RATE), TARGET_RATE));
   }
   return { stop, finished };
+}
+
+/**
+ * Feed it blocks of samples; it returns true when the recording should end: speech was heard and then
+ * quietMs of quiet followed, or nothing louder than the background came in waitMs.
+ * "Speech" is measured against the room's own background noise (from the first blocks), so a noisy
+ * shop doesn't keep it recording forever and a quiet one doesn't cut people off.
+ */
+export function silenceDetector({ rate, quietMs = 1200, waitMs = 6000 }) {
+  let elapsed = 0, quietFor = 0, spoke = false, floor = Infinity;
+  return (block) => {
+    const ms = (block.length / rate) * 1000;
+    elapsed += ms;
+    let sum = 0;
+    for (let i = 0; i < block.length; i++) sum += block[i] * block[i];
+    const rms = Math.sqrt(sum / block.length);
+    // Background level: the quietest recent block (pauses between words pull it down), rising only slowly
+    // if the room gets louder, and capped so someone talking from the very first moment still counts as speech.
+    floor = Math.min(0.01, rms < floor ? rms : Math.min(rms, floor * 1.01 + 1e-5));
+    const loud = rms > Math.max(0.015, floor * 3);
+    if (loud) { spoke = true; quietFor = 0; } else quietFor += ms;
+    return spoke ? quietFor >= quietMs : elapsed >= waitMs;
+  };
 }
 
 function concat(chunks) {
