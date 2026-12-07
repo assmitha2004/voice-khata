@@ -1,0 +1,14 @@
+# Render blueprint: free web service for the live demo.
+# Note: the free plan has no persistent disk, so the SQLite notebook resets on each
+# redeploy/restart. Fine for a demo; add a paid disk (DATABASE_PATH=/data/khata.db) for real use.
+services:
+  - type: web
+    name: voice-khata
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: 22.23.5

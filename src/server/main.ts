@@ -57,7 +57,7 @@ const localModel = !anthropic && process.env.OLLAMA_MODEL
   ? { url: process.env.OLLAMA_URL || 'http://127.0.0.1:11434', model: process.env.OLLAMA_MODEL }
   : null;
 
-const app = createApp({ db, anthropic, claudeModel, localModel, transcriber, speaker, publicUrl: process.env.PUBLIC_URL ?? `http://localhost:${port}` });
+const app = createApp({ db, anthropic, claudeModel, localModel, transcriber, speaker, publicUrl: process.env.PUBLIC_URL ?? process.env.RENDER_EXTERNAL_URL ?? `http://localhost:${port}` });
 // HTTPS (phones only allow the mic on https): on when `npm run cert` has made certs/.
 const certDir = process.env.CERT_DIR || './certs';
 const tls = existsSync(join(certDir, 'server.crt')) && existsSync(join(certDir, 'server.key'))
