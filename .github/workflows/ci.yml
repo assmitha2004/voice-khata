@@ -1,0 +1,83 @@
+name: CI
+
+# Every push and every pull request. A red tick here means the money rules broke.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  test:
+    name: typecheck and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # The same Node the live server runs (render.yaml NODE_VERSION), so CI can't pass on a
+      # version the deploy never sees.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.23.5'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Tests
+        run: npm test
+
+  # The app must still work for a shopkeeper with no API keys at all: no Groq, no Claude, no Sarvam.
+  # This job would fail if an AI provider ever became required rather than an upgrade.
+  offline:
+    name: works with no AI keys
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.23.5'
+          cache: npm
+      - run: npm ci
+
+      - name: Start the server with no keys set
+        run: |
+          DATABASE_PATH=/tmp/ci.db PORT=3000 npm start > /tmp/server.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:3000/health > /dev/null && break
+            sleep 1
+          done
+          curl -sf http://localhost:3000/health || { echo "server did not come up"; cat /tmp/server.log; exit 1; }
+
+      - name: A spoken entry still becomes a correct draft from the offline rules
+        run: |
+          TOKEN=$(curl -sf -X POST http://localhost:3000/api/shops \
+            -H 'content-type: application/json' -d '{"name":"CI Shop"}' \
+            | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).token))')
+
+          curl -sf -X POST http://localhost:3000/api/customers \
+            -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+            -d '{"name":"Ravi anna","phone":"9876543210"}' > /dev/null
+
+          curl -sf -X POST http://localhost:3000/api/drafts \
+            -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+            -d '{"transcript":"Ravi anna ku 250 arisi"}' > /tmp/draft.json
+
+          node -e '
+            const d = require("/tmp/draft.json").draft;
+            const fail = (m) => { console.error("FAIL:", m, JSON.stringify(d)); process.exit(1); };
+            if (d.extractor !== "rules")   fail("expected the offline rules to handle this");
+            if (d.amountPaise !== 25000)   fail("expected 25000 paise");
+            if (d.kind !== "credit")       fail("expected a credit");
+            if (!d.customer.match)         fail("expected Ravi anna to be matched");
+            console.log("offline draft is correct:", d.amountDisplay, d.item);
+          '
+
+      - name: Show the server log
+        if: always()
+        run: cat /tmp/server.log

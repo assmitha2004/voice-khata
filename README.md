@@ -1,5 +1,7 @@
 # Voice Khata
 
+[![CI](https://github.com/assmitha2004/voice-khata/actions/workflows/ci.yml/badge.svg)](https://github.com/assmitha2004/voice-khata/actions/workflows/ci.yml)
+
 A digital credit notebook (khata) for small shops. The shopkeeper speaks — *"Ravi anna ku 250, arisi"* — the app makes a draft entry, and one tap saves it. Each customer gets a private link with their balance, history and a Pay by UPI button.
 
 ## Correctness rules
@@ -7,6 +9,26 @@ A digital credit notebook (khata) for small shops. The shopkeeper speaks — *"R
 - Entries are **append-only** (UPDATE/DELETE blocked by triggers). Mistakes are fixed by a *reversal* that stays visible.
 - **No double-saves**: every draft carries an idempotency key; the same key never saves twice.
 - **The AI never decides numbers**: it only quotes the words it heard (`amount_text`); our code converts them to paise and rejects anything not in the speech.
+
+### Measured, not just claimed
+
+The rules above are guarantees, so they are tested as guarantees — real HTTP requests fired all at
+once against the running server, then the balance checked to the paise (`test/concurrency.test.ts`):
+
+| Race | Result |
+|---|---|
+| One Confirm re-sent **50 times at once** (flaky signal, repeated tap) | **1** entry saved, 49 answered `duplicate: true`, balance ₹250 — not ₹12,500 |
+| **50 different entries** in flight together | all 50 saved, balance exact to the paise, no lost update |
+| **30 credits and 30 payments** racing | settles to the exact expected balance |
+| **20 reversals** of the same entry at once | exactly **1** accepted (`UNIQUE reverses_entry_id`), balance back to ₹0 |
+| Same idempotency key reused for a **different amount** | refused; the original entry untouched |
+| `UPDATE` / `DELETE` run straight against the database | both throw — the guard is the database, not the app code |
+| A fractional `1.5` paise written by raw SQL | rejected by the `STRICT` table |
+| One shop reaching for **another shop's** customer | 404 on read, refused on write |
+
+Every push runs the full suite and the typecheck on the same Node version the live server uses, plus
+a second job that boots the app with **no API keys at all** and checks a spoken entry still becomes a
+correct draft — so an AI provider can never quietly become a requirement instead of an upgrade.
 
 ## Run
 ```bash
