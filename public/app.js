@@ -16,6 +16,8 @@ const state = {
   queue: JSON.parse(localStorage.getItem(LS.queue) || '[]'), // confirmed entries waiting for network
   listening: false, busy: false, live: '', micMsg: '',
   serverSpeech: false,   // true: record audio and transcribe on our server (Sarvam or IndicConformer)
+  demo: null,            // the public demo shop's key, when this server seeds one (GET /api/demo)
+  demoAsked: false,      // asked for it once; no demo on a real shopkeeper's own install
   sheet: null,           // the draft being confirmed
   speakAnswers: localStorage.getItem(LS.speak) === '1', // read answers aloud (shopkeeper's choice)
   handsFree: localStorage.getItem(LS.handsFree) !== '0', // after a mic entry is read back, listen for sari / venda (on unless turned off)
@@ -417,6 +419,14 @@ function pinCard() {
 
 function renderSetup() {
   const field = (label, input, hint) => h('div', { class: 'field' }, h('label', {}, label, input), hint && h('div', { class: 'hint' }, hint));
+  // Is this the public demo server? Asked once; if it is, offer the ready-made shop.
+  if (!state.demoAsked) {
+    state.demoAsked = true;
+    fetch('/api/demo')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d?.token) { state.demo = d.token; render(); } })
+      .catch(() => {});
+  }
   mount(
     header('Voice Khata'),
     h('form', {
@@ -434,6 +444,10 @@ function renderSetup() {
       field(t('shopName'), h('input', { name: 'shop', required: true, maxlength: 100, autocomplete: 'organization' })),
       field(t('upiId'), h('input', { name: 'upi', maxlength: 100, autocapitalize: 'off', inputmode: 'email' }), t('upiHelp')),
       h('button', { class: 'btn primary grow', type: 'submit' }, t('start'))),
+    state.demo && h('div', { class: 'card demo-offer' },
+      h('h2', {}, t('demoTitle')),
+      h('p', { class: 'sub' }, t('demoHelp')),
+      h('button', { class: 'btn primary grow', type: 'button', onclick: () => login(state.demo) }, t('demoStart'))),
     h('details', { class: 'card' },
       h('summary', {}, t('haveKey')),
       h('form', {

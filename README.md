@@ -4,6 +4,22 @@
 
 A digital credit notebook (khata) for small shops. The shopkeeper speaks — *"Ravi anna ku 250, arisi"* — the app makes a draft entry, and one tap saves it. Each customer gets a private link with their balance, history and a Pay by UPI button.
 
+## Live demo
+
+<https://voice-khata-vsw9.onrender.com> — it opens with **Try the demo shop**: a ready-made shop with
+six customers and a few weeks of entries, so there is nothing to set up. Speak or type
+*"Ravi anna ku 250 arisi"* and watch the draft appear.
+
+Two things about the free hosting plan, both deliberate trade-offs rather than bugs:
+
+- **The notebook resets when the server sleeps** (the free plan has no disk). `DEMO_SEED=1` makes the
+  app re-seed the demo shop at every startup, so the link is never empty — the reset is invisible to
+  a visitor. A real shop sets `DATABASE_PATH` to a disk and never seeds.
+- **It sleeps after 15 minutes idle** and takes about a minute to wake. `.github/workflows/keep-warm.yml`
+  pings it through the day to avoid that. It is windowed on purpose: Render allows 750 free instance
+  hours per workspace per month and suspends *every* free service when they run out, and a single
+  always-on service uses 720–744 of them.
+
 ## Correctness rules
 - Money is stored as **integer paise** (enforced by SQLite `STRICT` tables).
 - Entries are **append-only** (UPDATE/DELETE blocked by triggers). Mistakes are fixed by a *reversal* that stays visible.

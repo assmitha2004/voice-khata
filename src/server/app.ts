@@ -33,6 +33,8 @@ export interface AppOptions {
   localModel?: LocalModel | null;
   /** Public base URL used to build customer share links, e.g. https://khata.example.in */
   publicUrl?: string;
+  /** When the public demo shop is seeded, its key — offered by GET /api/demo so the app can show a Try the demo button. */
+  demoToken?: string | null;
   /** Max draft requests per shop per minute (AI cost guard). */
   draftsPerMinute?: number;
   /** Server speech-to-text (Sarvam or local IndicConformer, see stt.ts). Unset: the browser's own speech recognition is used. */
@@ -184,6 +186,12 @@ export function createApp(opts: AppOptions) {
   };
 
   route('GET', /^\/health$/, false, () => [200, { ok: true }]);
+
+  // The ready-made demo shop, for anyone opening the public link. 404 when no demo is seeded,
+  // which is the case for a real shopkeeper's own install.
+  route('GET', /^\/api\/demo$/, false, () => (opts.demoToken
+    ? [200, { token: opts.demoToken }]
+    : [404, { error: { code: 'NO_DEMO', message: 'no demo shop on this server' } }]));
 
   // Shop signup. Returns the secret token ONCE; the app stores it on the phone.
   route('POST', /^\/api\/shops$/, false, ({ body }) => {

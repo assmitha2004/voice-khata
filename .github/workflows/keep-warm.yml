@@ -1,0 +1,39 @@
+# Keeps the live demo awake during the hours someone might actually open it, so the resume link
+# doesn't greet a recruiter with a ~50 second cold start.
+#
+# WHY A WINDOW AND NOT ALL DAY:
+#   Render gives the whole workspace 750 free instance hours a month, and SUSPENDS every free web
+#   service once they run out. A service kept awake 24/7 burns 720-744 of them on its own, which
+#   would leave nothing for ASM-academy and could take both services offline until the 1st.
+#   This runs 09:30-21:30 IST only: ~12 h/day, about 372 hours in a 31-day month, leaving roughly
+#   half the allowance for the other free service and for ordinary spin-ups.
+#
+#   If you ever drop to one free web service you can widen the hours. If you add a third, narrow them.
+#
+# Scheduled runs on GitHub are best-effort and often late, so this pings more often than the
+# 15-minute idle timeout strictly needs. GitHub also disables scheduled workflows after 60 days
+# with no repository activity. For something steadier, a free external pinger such as
+# cron-job.org hitting the same /health URL works too.
+name: Keep the demo warm
+
+on:
+  schedule:
+    # Every 10 minutes, 04:00-15:59 UTC = 09:30-21:29 IST.
+    - cron: '*/10 4-15 * * *'
+  workflow_dispatch: # lets you wake it by hand right before an interview
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wake the demo
+        run: |
+          URL="https://voice-khata-vsw9.onrender.com/health"
+          # A cold start takes about a minute, so allow for it rather than failing the run.
+          code=$(curl -sS -o /tmp/body -w '%{http_code}' --max-time 120 --retry 2 --retry-delay 15 "$URL" || echo 000)
+          echo "HTTP $code after $(cat /tmp/body 2>/dev/null | head -c 100)"
+          # Don't fail the workflow on a blip: a red cron run every so often is just noise.
+          [ "$code" = "200" ] || echo "::warning::demo did not answer 200 (got $code)"

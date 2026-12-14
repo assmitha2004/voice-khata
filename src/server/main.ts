@@ -6,6 +6,7 @@
 //   HTTPS_PORT      (default 3443) https is served too when certs/server.crt exists (make it with: npm run cert)
 //   CERT_DIR        (default ./certs)
 //   PUBLIC_URL      base URL for customer links (default http://localhost:PORT)
+//   DEMO_SEED=1     seed a ready-made demo shop into an empty notebook, and offer it at GET /api/demo
 //   GROQ_API_KEY    free hosted AI, no credit card (console.groq.com -> API Keys). Gives BOTH:
 //                   speech-to-text (Whisper large-v3) and smart drafts/replies. Recommended.
 //     GROQ_MODEL    chat model (default: the best one Groq is serving, asked for at startup)
@@ -27,6 +28,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { openDb } from '../db.ts';
 import { createApp } from './app.ts';
 import { scheduleBackups } from '../backup.ts';
+import { seedDemo } from '../demo.ts';
 import { MODEL, MODELS, listGroqModels, chooseModel, GROQ_CHAT_PREFERENCE } from '../parse/index.ts';
 import { warmLocalModel } from '../parse/local.ts';
 import { sarvamSpeaker } from './tts.ts';
@@ -68,7 +70,11 @@ const localModel = !anthropic && !groqModel && process.env.OLLAMA_MODEL
   ? { url: process.env.OLLAMA_URL || 'http://127.0.0.1:11434', model: process.env.OLLAMA_MODEL }
   : null;
 
-const app = createApp({ db, anthropic, claudeModel, groqModel, localModel, transcriber, speaker, publicUrl: process.env.PUBLIC_URL ?? process.env.RENDER_EXTERNAL_URL ?? `http://localhost:${port}` });
+// DEMO_SEED=1: put a ready-made shop in an empty notebook so the public link opens into a real
+// khata. Runs at every startup because the free hosting plan wipes the disk when it sleeps.
+const demoToken = process.env.DEMO_SEED === '1' ? seedDemo(db, log) : null;
+
+const app = createApp({ db, anthropic, claudeModel, groqModel, localModel, transcriber, speaker, demoToken, publicUrl: process.env.PUBLIC_URL ?? process.env.RENDER_EXTERNAL_URL ?? `http://localhost:${port}` });
 // HTTPS (phones only allow the mic on https): on when `npm run cert` has made certs/.
 const certDir = process.env.CERT_DIR || './certs';
 const tls = existsSync(join(certDir, 'server.crt')) && existsSync(join(certDir, 'server.key'))
