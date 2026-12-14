@@ -3,6 +3,7 @@ import { buildDraft, type Draft } from './draft.ts';
 import { ruleExtract } from './rules.ts';
 import { claudeExtract, type ExtractUsage } from './claude.ts';
 import { localExtract, type LocalModel } from './local.ts';
+import { groqExtract, type GroqModel } from './groq.ts';
 import type { NamedCustomer } from './names.ts';
 import type { ExtractedFields } from './fields.ts';
 import { moneyScan } from './phone.ts';
@@ -22,6 +23,7 @@ export { scanAmounts } from './numbers.ts';
 export { matchCustomer } from './names.ts';
 export { claudeExtract, MODEL, MODELS, type ExtractUsage } from './claude.ts';
 export { localExtract, type LocalModel } from './local.ts';
+export { groqExtract, listGroqModels, chooseModel, GROQ_CHAT_PREFERENCE, GROQ_STT_PREFERENCE, type GroqModel } from './groq.ts';
 
 const MAX_TRANSCRIPT = 500;
 
@@ -35,7 +37,9 @@ export async function draftFromSpeech(
   customers: NamedCustomer[],
   opts: {
     client?: Anthropic | null; model?: string;
-    /** Free local model (Ollama). Used when no Claude client is given. */
+    /** Free hosted model (Groq). Used when no Claude client is given. */
+    groq?: GroqModel | null;
+    /** Free local model (Ollama). Used when no Claude client and no Groq key. */
     local?: LocalModel | null;
     onAiError?: (err: unknown) => void; onUsage?: (u: ExtractUsage) => void;
     /** Plain entries the offline rules fully understand skip the AI (instant instead of seconds). Default true. */
@@ -43,7 +47,7 @@ export async function draftFromSpeech(
   } = {},
 ): Promise<Draft> {
   const text = transcript.normalize('NFC').trim().slice(0, MAX_TRANSCRIPT);
-  if ((opts.client || opts.local) && opts.rulesFirst !== false) {
+  if ((opts.client || opts.groq || opts.local) && opts.rulesFirst !== false) {
     const quick = buildDraft({ transcript: text, fields: ruleExtract(text), customers, extractor: 'rules' });
     if (rulesAreSure(quick)) return quick;
   }
@@ -51,6 +55,14 @@ export async function draftFromSpeech(
     try {
       const fields = fillGaps(await claudeExtract(opts.client, text, customers, { model: opts.model, onUsage: opts.onUsage }), text);
       return buildDraft({ transcript: text, fields, customers, extractor: 'claude' });
+    } catch (err) {
+      opts.onAiError?.(err);
+    }
+  }
+  else if (opts.groq) {
+    try {
+      const fields = fillGaps(await groqExtract(opts.groq, text, customers, { onUsage: opts.onUsage }), text);
+      return buildDraft({ transcript: text, fields, customers, extractor: 'groq' });
     } catch (err) {
       opts.onAiError?.(err);
     }

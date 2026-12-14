@@ -152,3 +152,73 @@ export function localTranscriber(baseUrl: string, log: Log = () => {}): Transcri
     },
   };
 }
+
+// ---------- Groq Whisper (free tier, no card: console.groq.com) ----------
+
+export interface GroqSttOptions {
+  apiKey: string;
+  /** default whisper-large-v3 */
+  model?: string;
+  /** default ta (Tamil). Whisper keeps English words in English even on ta. */
+  language?: string;
+  /** default https://api.groq.com/openai/v1 (tests point this at a fake) */
+  baseUrl?: string;
+  timeoutMs?: number;
+  log?: Log;
+}
+
+/**
+ * OpenAI-compatible speech-to-text on Groq's free tier. Better Tamil and Tanglish than the browser's
+ * own recognition, and unlike Sarvam it needs no credit and no paid key.
+ *
+ * Customer names go in `prompt`, which is how Whisper is told words to expect — the same job Sarvam's
+ * key terms do, so "Ravi anna" is spelled the same way every time instead of drifting.
+ */
+export function groqTranscriber(o: GroqSttOptions): Transcriber {
+  const model = o.model || 'whisper-large-v3';
+  const url = `${(o.baseUrl || 'https://api.groq.com/openai/v1').replace(/\/$/, '')}/audio/transcriptions`;
+  const log = o.log ?? (() => {});
+
+  return {
+    label: `Groq ${model}`,
+    warm: () => warmUrl(url),
+    async transcribe(wav, hints) {
+      const form = new FormData();
+      form.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
+      form.append('model', model);
+      form.append('language', o.language || 'ta');
+      form.append('response_format', 'json');
+      // temperature 0: Whisper otherwise guesses words into quiet patches.
+      form.append('temperature', '0');
+      const names = [...new Set(hints.map((h) => h.trim()).filter(Boolean))].slice(0, 50);
+      if (names.length) form.append('prompt', `Shop customer names: ${names.join(', ')}.`);
+
+      let r: { status: number; text: string };
+      try {
+        const { body, type } = await encodeForm(form);
+        r = await post(url, { authorization: `Bearer ${o.apiKey}`, 'content-type': type }, body, o.timeoutMs ?? 30_000);
+      } catch (e) {
+        log(`transcribe: Groq unreachable: ${String(e)}`);
+        throw new SttError('unavailable', 'speech service is not reachable');
+      }
+
+      const out = (() => { try { return JSON.parse(r.text); } catch { return {}; } })() as { text?: unknown; error?: { message?: unknown; code?: unknown } };
+      if (r.status >= 200 && r.status < 300 && typeof out.text === 'string') return out.text;
+
+      // Log Groq's error (never the audio or the key) so this can be traced.
+      const code = String(out.error?.code ?? out.error?.message ?? 'unknown').slice(0, 120);
+      log(`transcribe: Groq ${r.status} ${code}`);
+      if (r.status === 401 || r.status === 403) {
+        log('transcribe: check GROQ_API_KEY (console.groq.com -> API Keys)');
+        throw new SttError('unavailable', 'speech service is not set up correctly');
+      }
+      if (r.status === 404) {
+        log(`transcribe: Groq has no model "${model}" — set GROQ_STT_MODEL to one it serves`);
+        throw new SttError('unavailable', 'speech service is not set up correctly');
+      }
+      if (r.status === 429) throw new SttError('rate_limited', 'speech service is busy, wait a moment');
+      if (r.status === 400 || r.status === 413 || r.status === 422) throw new SttError('bad_audio', 'could not read that recording');
+      throw new SttError('failed', 'speech service failed');
+    },
+  };
+}

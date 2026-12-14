@@ -16,7 +16,7 @@ npm run typecheck
 npm start                # http://localhost:3000
 npm run parse -- "Lakshmi akka 500 kuduthaar"   # try the voice parser
 ```
-Environment: `PORT`, `DATABASE_PATH` (default `./khata.db`), `PUBLIC_URL` (for customer links), `ANTHROPIC_API_KEY` (optional — without it drafts use offline rules), `SARVAM_API_KEY` (optional — server speech-to-text, see below), `CLAUDE_MODEL` (`claude-opus-5-5` default, or `claude-haiku-5-5`; compare them with `npm run compare-models`). Needs Node ≥ 22.18.
+Environment: `PORT`, `DATABASE_PATH` (default `./khata.db`), `PUBLIC_URL` (for customer links), **`GROQ_API_KEY`** (free — turns on both server speech-to-text and smart drafts/replies; without any AI key drafts use offline rules), `ANTHROPIC_API_KEY` (optional, paid), `SARVAM_API_KEY` (optional, paid speech-to-text, see below), `CLAUDE_MODEL` (`claude-opus-5-5` default, or `claude-haiku-5-5`; compare them with `npm run compare-models`). Needs Node ≥ 22.18.
 
 ## Shopkeeper app
 Open `http://localhost:3000` on a phone (Chrome on Android recommended). Tap the mic and speak in Tamil or English, or type. Check the draft card and tap **Confirm**.
@@ -49,9 +49,10 @@ More questions (the AI or the offline rules pick one from this menu; the numbers
 
 Safety: the same customer + amount saved in the last 15 minutes shows a "said twice?" warning (the button becomes *Save again*). Names match across scripts (ரவி = Ravi), but the app never picks between two people with the same name on its own: it asks for the number, or you tap.
 
-**Understanding varied speech needs an AI model.** Two choices, set in `.env`:
+**Understanding varied speech needs an AI model.** Three choices, set in `.env`:
+- **Groq — free, nothing to install, recommended:** `GROQ_API_KEY=gsk_...` from [console.groq.com](https://console.groq.com) (sign in, *API Keys*, *Create API Key*; no credit card). The same key also does the speech-to-text below, so one key turns on everything. Groq retires model ids every few months, so the app asks Groq which models are live at startup and takes the best one it knows; `GROQ_MODEL` pins one if you'd rather choose.
 - **Free, on your own machine:** `OLLAMA_MODEL=gemma4:e4b` with [Ollama](https://ollama.com) running (`ollama serve`; `ollama pull gemma4:e4b` once, 6.6 GB). About 12 s per sentence on an ordinary CPU; nothing leaves the machine. `OLLAMA_URL` defaults to `http://127.0.0.1:11434`.
-- **Claude** (paid, faster, best with unusual phrasing): `ANTHROPIC_API_KEY=...`. Used instead of the local model when set.
+- **Claude** (paid, best with unusual phrasing): `ANTHROPIC_API_KEY=...`. Used instead of the other two when set.
 
 Either way the AI only suggests; the same checks run on its output, and gaps it leaves (an amount it missed) are filled from the speech by the offline rules. With neither, the offline rules handle the common sentence shapes above.
 
@@ -88,8 +89,19 @@ Settings → **PIN lock** sets a 4–6 digit PIN for this phone. The app then as
 - **Restore:** stop the app (Ctrl+C), then `npm run restore -- backups/khata-2026-12-01.db`. The current notebook is kept as `khata.db.before-restore-…`, so restoring never loses anything. `npm run restore` alone lists the backups.
 - **In the app, Settings → Your records:** *Backup (all records)* downloads the shop's complete records as one file; *Excel: customers & dues* and *Excel: all entries* download CSV files that open in Excel or Google Sheets (Tamil shows correctly; undone entries are marked).
 
-## Speech-to-text with Sarvam AI (recommended)
-By default the browser turns speech into text. For better Tamil, the server can use **Sarvam AI** (`saaras:v4`), a speech-to-text API built for Indian languages:
+## Speech-to-text
+
+By default the browser turns speech into text. Phone browsers are weak at Tamil and Tanglish, so the server can do it instead — this is what makes voice mode reliable enough to use hands-free.
+
+### Groq Whisper (free, recommended)
+
+Set `GROQ_API_KEY` (see above) and that's it: the phone records 16 kHz WAV, posts it to `/api/transcribe`, and the server sends it to **Whisper large-v3** with `language=ta`. The shop's customer names go along as the prompt, which is how Whisper is told what words to expect, so "Ravi anna" is spelled the same way every time.
+
+Free tier: 2,000 requests a day, no credit card. `GROQ_STT_MODEL` (default `whisper-large-v3`; `whisper-large-v3-turbo` is faster and slightly less accurate) and `GROQ_STT_LANG` (default `ta`) change it.
+
+### Sarvam AI (paid)
+
+**Sarvam AI** (`saaras:v4`) is a speech-to-text API built for Indian languages. It is used in preference to Groq when its key is set:
 
 1. Create an account at [dashboard.sarvam.ai](https://dashboard.sarvam.ai) and copy an API key. New accounts get ₹100 free credit; after that it is about ₹0.49 per audio minute (pay as you go, excluding GST, billed per second).
 2. Put the key in a `.env` file in the project folder (copy `.env.example`; `.env` is git-ignored):

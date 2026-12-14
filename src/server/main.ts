@@ -6,6 +6,10 @@
 //   HTTPS_PORT      (default 3443) https is served too when certs/server.crt exists (make it with: npm run cert)
 //   CERT_DIR        (default ./certs)
 //   PUBLIC_URL      base URL for customer links (default http://localhost:PORT)
+//   GROQ_API_KEY    free hosted AI, no credit card (console.groq.com -> API Keys). Gives BOTH:
+//                   speech-to-text (Whisper large-v3) and smart drafts/replies. Recommended.
+//     GROQ_MODEL    chat model (default: the best one Groq is serving, asked for at startup)
+//     GROQ_STT_MODEL  (default whisper-large-v3)   GROQ_STT_LANG  (default ta)
 //   ANTHROPIC_API_KEY  optional; without it drafts use the offline rules
 //   SARVAM_API_KEY  optional; server speech-to-text with Sarvam AI (recommended for Tamil)
 //     SARVAM_MODEL  (default saaras:v4)   SARVAM_MODE  codemix (default) | transcribe | translit
@@ -23,10 +27,10 @@ import Anthropic from '@anthropic-ai/sdk';
 import { openDb } from '../db.ts';
 import { createApp } from './app.ts';
 import { scheduleBackups } from '../backup.ts';
-import { MODEL, MODELS } from '../parse/index.ts';
+import { MODEL, MODELS, listGroqModels, chooseModel, GROQ_CHAT_PREFERENCE } from '../parse/index.ts';
 import { warmLocalModel } from '../parse/local.ts';
 import { sarvamSpeaker } from './tts.ts';
-import { SARVAM_MODES, localTranscriber, sarvamTranscriber, type SarvamMode, type Transcriber } from './stt.ts';
+import { SARVAM_MODES, localTranscriber, sarvamTranscriber, groqTranscriber, type SarvamMode, type Transcriber } from './stt.ts';
 
 const port = Number(process.env.PORT ?? 3000);
 const db = openDb(process.env.DATABASE_PATH ?? './khata.db');
@@ -45,6 +49,7 @@ if (!(SARVAM_MODES as readonly string[]).includes(sarvamMode)) {
 const log = (m: string) => console.log(m);
 const transcriber: Transcriber | null =
   process.env.SARVAM_API_KEY ? sarvamTranscriber({ apiKey: process.env.SARVAM_API_KEY, model: process.env.SARVAM_MODEL, mode: sarvamMode as SarvamMode, log })
+  : process.env.GROQ_API_KEY ? groqTranscriber({ apiKey: process.env.GROQ_API_KEY, model: process.env.GROQ_STT_MODEL, language: process.env.GROQ_STT_LANG, log })
   : process.env.STT_URL ? localTranscriber(process.env.STT_URL, log)
   : null;
 
@@ -53,11 +58,17 @@ const speaker = process.env.SARVAM_API_KEY && process.env.SARVAM_VOICE !== 'off'
   ? sarvamSpeaker({ apiKey: process.env.SARVAM_API_KEY, voice: process.env.SARVAM_VOICE, model: process.env.SARVAM_TTS_MODEL, pace: process.env.SARVAM_PACE ? Number(process.env.SARVAM_PACE) : undefined, log })
   : null;
 
-const localModel = !anthropic && process.env.OLLAMA_MODEL
+// Free hosted AI (Groq). `model` is replaced below with whatever Groq is actually serving, unless
+// GROQ_MODEL pins one — Groq retires model ids every few months and a pinned dead id breaks drafts.
+const groqModel = !anthropic && process.env.GROQ_API_KEY
+  ? { apiKey: process.env.GROQ_API_KEY, model: process.env.GROQ_MODEL || GROQ_CHAT_PREFERENCE[0] }
+  : null;
+
+const localModel = !anthropic && !groqModel && process.env.OLLAMA_MODEL
   ? { url: process.env.OLLAMA_URL || 'http://127.0.0.1:11434', model: process.env.OLLAMA_MODEL }
   : null;
 
-const app = createApp({ db, anthropic, claudeModel, localModel, transcriber, speaker, publicUrl: process.env.PUBLIC_URL ?? process.env.RENDER_EXTERNAL_URL ?? `http://localhost:${port}` });
+const app = createApp({ db, anthropic, claudeModel, groqModel, localModel, transcriber, speaker, publicUrl: process.env.PUBLIC_URL ?? process.env.RENDER_EXTERNAL_URL ?? `http://localhost:${port}` });
 // HTTPS (phones only allow the mic on https): on when `npm run cert` has made certs/.
 const certDir = process.env.CERT_DIR || './certs';
 const tls = existsSync(join(certDir, 'server.crt')) && existsSync(join(certDir, 'server.key'))
@@ -94,11 +105,21 @@ const backupDir = process.env.BACKUP_DIR || './backups';
 const stopBackups = scheduleBackups(db, backupDir, log, Number(process.env.BACKUP_KEEP) || 30);
 httpsServer?.listen(httpsPort);
 if (localModel && process.env.OLLAMA_WARMUP !== '0') void warmLocalModel(localModel, log);
+// Ask Groq which models it serves today and take the best one we know (unless GROQ_MODEL pins it).
+// Runs in the background so a slow or offline check never delays the server coming up.
+if (groqModel && !process.env.GROQ_MODEL) {
+  void listGroqModels({ apiKey: groqModel.apiKey }).then((available) => {
+    if (!available.length) { log(`Groq: could not list models; using ${groqModel.model}`); return; }
+    const picked = chooseModel(available, GROQ_CHAT_PREFERENCE);
+    if (picked !== groqModel.model) log(`Groq: using ${picked}`);
+    groqModel.model = picked;
+  });
+}
 server.listen(port, () => {
   const lan = Object.entries(networkInterfaces()).filter(([name]) => !/^(docker|br-|veth|virbr|tailscale)/.test(name))
     .flatMap(([, l]) => l ?? [])
     .filter((a) => a.family === 'IPv4' && !a.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)).map((a) => a.address);
-  console.log(`Voice Khata listening on http://localhost:${port}  (AI drafts: ${anthropic ? `Claude ${claudeModel}` : localModel ? `local ${localModel.model} at ${localModel.url}` : 'offline rules'}; speech: ${transcriber ? transcriber.label : 'browser'}; voice: ${speaker ? speaker.label : 'phone'})`);
+  console.log(`Voice Khata listening on http://localhost:${port}  (AI drafts: ${anthropic ? `Claude ${claudeModel}` : groqModel ? `Groq ${groqModel.model}` : localModel ? `local ${localModel.model} at ${localModel.url}` : 'offline rules'}; speech: ${transcriber ? transcriber.label : 'browser'}; voice: ${speaker ? speaker.label : 'phone'})`);
   if (httpsServer) console.log(`  On your phone (same Wi-Fi), with the mic: ${lan.map((ip) => `https://${ip}:${httpsPort}`).join('  ') || `https://<this computer's IP>:${httpsPort}`}`);
   else console.log(`  Phone mic needs https: run  npm run cert  once, then restart.`);
 });

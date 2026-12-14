@@ -60,7 +60,7 @@ export interface Draft {
   issues: IssueCode[];
   /** True when nothing blocking remains: confirm can be a single tap. */
   ready: boolean;
-  extractor: 'claude' | 'local' | 'rules';
+  extractor: 'claude' | 'groq' | 'local' | 'rules';
   /** Sent with the confirm request; makes repeated taps/retries save only once. */
   idempotencyKey: string;
 }
@@ -79,7 +79,7 @@ export function buildDraft(args: {
   transcript: string;
   fields: ExtractedFields;
   customers: NamedCustomer[];
-  extractor: 'claude' | 'local' | 'rules';
+  extractor: 'claude' | 'groq' | 'local' | 'rules';
 }): Draft {
   const { transcript, customers, extractor } = args;
   let { fields } = args;

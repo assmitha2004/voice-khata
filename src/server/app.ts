@@ -10,7 +10,7 @@ import {
   type Shop, type Customer, type Entry, type Bill, type OpenCredit,
 } from '../ledger.ts';
 import { createShopWithToken, shopForToken } from '../auth.ts';
-import { draftFromSpeech, applyLedgerContext, type CreditOption, type LocalModel } from '../parse/index.ts';
+import { draftFromSpeech, applyLedgerContext, type CreditOption, type LocalModel, type GroqModel } from '../parse/index.ts';
 import { smartReplyFor, factsFor, planLastPayment, planLastPurchase, planPeriod, planTopDebtors, planCollection, type ReplyPlan } from '../parse/reply.ts';
 import { pickByPhone, moneyScan } from '../parse/phone.ts';
 import { SHOP_ASKS, ASKS, PERIODS, type Ask, type Period } from '../parse/asks.ts';
@@ -27,7 +27,9 @@ export interface AppOptions {
   anthropic?: Anthropic | null;
   /** Claude model for drafts (default claude-opus-5-5). */
   claudeModel?: string;
-  /** Free local model via Ollama, used when there is no Claude client. */
+  /** Free hosted model on Groq, used when there is no Claude client. */
+  groqModel?: GroqModel | null;
+  /** Free local model via Ollama, used when there is no Claude client and no Groq key. */
   localModel?: LocalModel | null;
   /** Public base URL used to build customer share links, e.g. https://khata.example.in */
   publicUrl?: string;
@@ -191,7 +193,7 @@ export function createApp(opts: AppOptions) {
   });
 
   route('GET', /^\/api\/shop$/, true, ({ shop }) =>
-    [200, { shop: shopOut(shop!), features: { serverSpeech: transcriber !== null, serverVoice: speaker !== null, smartReplies: !!(opts.anthropic || opts.localModel) } }]);
+    [200, { shop: shopOut(shop!), features: { serverSpeech: transcriber !== null, serverVoice: speaker !== null, smartReplies: !!(opts.anthropic || opts.groqModel || opts.localModel) } }]);
 
   // The shopkeeper started speaking: open the line to the speech service now, while they talk.
   route('POST', /^\/api\/transcribe\/warm$/, true, () => { transcriber?.warm?.(); speaker?.warm?.(); return [200, { ok: true }]; }, false);
@@ -301,7 +303,7 @@ export function createApp(opts: AppOptions) {
   route('POST', /^\/api\/replies$/, true, async ({ shop, body }) => {
     const b = parse(Bodies.reply, body);
     const ask = b.ask ?? 'balance';
-    if (!opts.anthropic && !opts.localModel) return [200, { reply: null, why: 'no AI model set up' }];
+    if (!opts.anthropic && !opts.groqModel && !opts.localModel) return [200, { reply: null, why: 'no AI model set up' }];
     let plan: ReplyPlan | null;
     if (SHOP_ASKS.has(ask)) {
       if (ask === 'top_debtors') {
@@ -323,7 +325,7 @@ export function createApp(opts: AppOptions) {
     if (!plan) return [200, { reply: null, why: 'nothing to say beyond the fixed reply' }];
     if (!limiter(shop!.id)) throw new HttpError(429, 'RATE_LIMITED', 'too many requests, wait a moment');
     const r = await smartReplyFor(b.transcript, plan, b.lang, {
-      client: opts.anthropic ?? null, model: opts.claudeModel, local: opts.localModel ?? null,
+      client: opts.anthropic ?? null, model: opts.claudeModel, groq: opts.groqModel ?? null, local: opts.localModel ?? null,
       onUsage: (u) => log(`reply: ${u.model} ${u.ms} ms`),
     });
     if (!r.ok) { log(`reply: kept the fixed reply (${r.why})`); return [200, { reply: null, why: r.why }]; }
@@ -354,6 +356,7 @@ export function createApp(opts: AppOptions) {
     let draft = await draftFromSpeech(b.transcript, customers, {
       client: opts.anthropic ?? null,
       model: opts.claudeModel,
+      groq: opts.groqModel ?? null,
       local: opts.localModel ?? null,
       onAiError: (e) => log(`draft: AI extractor failed, used rules: ${String(e)}`),
     });

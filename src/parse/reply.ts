@@ -12,6 +12,7 @@ import type { Bill } from '../ledger.ts';
 import { formatPaise } from '../money.ts';
 import { MODEL, ExtractError, type ExtractUsage } from './claude.ts';
 import { ollamaJson, type LocalModel } from './local.ts';
+import { groqJson, type GroqModel } from './groq.ts';
 
 export type Lang = 'ta' | 'en';
 
@@ -214,6 +215,7 @@ export function replyPrompt(question: string, facts: Facts): string {
 export interface WriteReplyOpts {
   client?: Anthropic | null;
   model?: string;
+  groq?: GroqModel | null;
   local?: LocalModel | null;
   onUsage?: (u: ExtractUsage) => void;
 }
@@ -231,6 +233,11 @@ export async function writeReplyTemplate(question: string, facts: Facts, lang: L
     o.onUsage?.({ model: r.model, inputTokens: r.usage.input_tokens, outputTokens: r.usage.output_tokens, ms: Date.now() - started });
     if (r.stop_reason !== 'end_turn' || !r.parsed_output) throw new ExtractError(`reply not usable (${r.stop_reason})`);
     return r.parsed_output.reply;
+  }
+  if (o.groq) {
+    const { value, usage } = await groqJson({ ...o.groq, timeoutMs: o.groq.timeoutMs ?? 20_000 }, system, user, ReplySchema);
+    o.onUsage?.(usage);
+    return value.reply;
   }
   if (o.local) {
     const { value, usage } = await ollamaJson({ ...o.local, timeoutMs: o.local.timeoutMs ?? 60_000 }, system, user, ReplySchema);
