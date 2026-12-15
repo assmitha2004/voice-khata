@@ -187,3 +187,8 @@ details summary { cursor: pointer; color: var(--muted); padding: 8px 0; }
 #caption .caption-text { flex: 1; }
 #caption .caption-icon { font-size: 1.2rem; }
 #caption .caption-again { min-width: 44px; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); font-size: 1.2rem; }
+
+/* customer page (/c/<token>) */
+.customer-page #app { padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
+.pay-btn { display: flex; align-items: center; justify-content: center; text-decoration: none; width: 100%; font-size: 1.1rem; }
+.customer-page .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 14px; }

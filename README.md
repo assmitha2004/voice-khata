@@ -79,6 +79,9 @@ If the computer's Wi-Fi address changes, run `npm run cert` again and restart. T
 *Quick alternative for a single test on Android Chrome:* open `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add `http://192.168.1.12:3000`, and relaunch.
 Customer bill links still point to `PUBLIC_URL`; customers' phones won't trust the local CA. Real customer links come with the online deploy (item 13).
 
+## Customer page
+Every customer's link (`/c/<token>`, shown by **Share** and sent with the bill) opens a private page, no login: what they owe, the full history (corrections shown), and a **Pay by UPI** button that opens GPay / PhonePe / Paytm with the amount filled in. English and Tamil. The token in the link is the only access, the page is marked `noindex`, and it sends no referrer. Code: `public/customer.html`, `public/customer.js`, route in `src/server/app.ts`.
+
 ## PIN lock
 Settings → **PIN lock** sets a 4–6 digit PIN for this phone. The app then asks for it when it opens and after 1–30 minutes unused (you choose), so staff, children or customers at the counter can't add or undo entries. The PIN never leaves the phone and is stored only as a salted PBKDF2 hash. After 5 wrong tries the phone makes you wait 30 s, then longer each time. **Forgot the PIN?** Tap *Forgot?* on the lock screen: it logs out, and you log back in with the shop key (no records are lost; they live on the server). Keep the shop key written down somewhere safe.
 

@@ -92,7 +92,7 @@ test('serves the app with strict security headers', async () => {
   assert.match(res.headers.get('content-security-policy')!, /script-src 'self'/);
   assert.match(res.headers.get('permissions-policy')!, /microphone=\(self\)/);
   assert.match(await res.text(), /<script type="module" src="\/app.js">/);
-  for (const p of ['/app.js', '/lib.js', '/recorder.js', '/i18n.js', '/style.css', '/manifest.webmanifest', '/icon.svg']) {
+  for (const p of ['/app.js', '/customer.js', '/lib.js', '/recorder.js', '/i18n.js', '/style.css', '/manifest.webmanifest', '/icon.svg']) {
     assert.equal((await fetch(base + p)).status, 200, p);
   }
 });
@@ -114,4 +114,22 @@ test('voice follow-ups: the amount in a short answer or a correction', async () 
   assert.equal((await amounts('2 kg 120 rupees')).amount.paise, 12000); // 2 kg is a quantity
   assert.equal((await amounts('sari')).amount, null);
   assert.equal((await amounts('98765 43210')).amount, null); // a phone number is not money
+});
+
+test('customer page: /c/<token> serves the private page shell, and bad tokens do not', async () => {
+  const shop = await (await fetch(base + '/api/shops', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'S', upiVpa: 'shop@upi' }) })).json() as any;
+  const auth = { 'content-type': 'application/json', authorization: `Bearer ${shop.token}` };
+  const c = await (await fetch(base + '/api/customers', { method: 'POST', headers: auth, body: JSON.stringify({ name: 'Ravi anna', phone: '9876543210' }) })).json() as any;
+  const path = '/c/' + c.customer.shareUrl.split('/c/')[1];
+  const res = await fetch(base + path);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type')!, /text\/html/);
+  assert.match(res.headers.get('content-security-policy')!, /script-src 'self'/);
+  assert.match(res.headers.get('x-robots-tag')!, /noindex/);
+  assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+  assert.match(await res.text(), /<script type="module" src="\/customer.js">/);
+  assert.equal((await fetch(base + path, { method: 'HEAD' })).status, 200);
+  for (const p of ['/c/', '/c/short', '/c/' + 'a'.repeat(23), path + '/extra', '/c/..%2f..%2fpackage.json']) {
+    assert.equal((await fetch(base + p)).status, 404, p);
+  }
 });

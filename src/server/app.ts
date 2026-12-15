@@ -457,6 +457,11 @@ export function createApp(opts: AppOptions) {
         status = await serveStatic(res, STATIC[url.pathname]!, req.method === 'HEAD');
         return;
       }
+      // The customer's private page: one static shell for every token. The token is only read by the page's script and sent to /api/public/.
+      if ((req.method === 'GET' || req.method === 'HEAD') && /^\/c\/[A-Za-z0-9_-]{22}$/.test(url.pathname)) {
+        status = await serveStatic(res, 'customer.html', req.method === 'HEAD', { 'X-Robots-Tag': 'noindex, nofollow' });
+        return;
+      }
       let pathMatched = false;
       for (const r of routes) {
         const m = r.path.exec(url.pathname);
@@ -492,6 +497,7 @@ export function createApp(opts: AppOptions) {
 const PUBLIC_DIR = new URL('../../public/', import.meta.url);
 const STATIC: Record<string, string> = {
   '/': 'index.html',
+  '/customer.js': 'customer.js',
   '/app.js': 'app.js',
   '/lib.js': 'lib.js',
   '/recorder.js': 'recorder.js',
@@ -512,13 +518,14 @@ const PAGE_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-async function serveStatic(res: ServerResponse, file: string, headOnly: boolean): Promise<number> {
+async function serveStatic(res: ServerResponse, file: string, headOnly: boolean, extraHeaders: Record<string, string> = {}): Promise<number> {
   const body = await readFile(new URL(file, PUBLIC_DIR));
   res.writeHead(200, {
     'Content-Type': MIME[file.split('.').pop()!] ?? 'application/octet-stream',
     'Content-Length': body.length,
     'Cache-Control': 'no-cache', // always revalidate so shops get fixes immediately
     ...PAGE_HEADERS,
+    ...extraHeaders,
   });
   res.end(headOnly ? undefined : body);
   return 200;
